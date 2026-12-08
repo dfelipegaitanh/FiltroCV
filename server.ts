@@ -328,6 +328,224 @@ function normalizeKeywordList(items: unknown): string[] {
   return result;
 }
 
+const SERVER_HTML_HINT_REGEX =
+  /<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<(?:div|section|article|main|p|ul|ol|li|h[1-6]|span|br|table|script|meta)\b[^>]*>/i;
+const SERVER_HTML_CLOSE_REGEX =
+  /<\/(?:html|body|div|section|article|main|p|ul|ol|li|h[1-6]|span|table|script)>/i;
+
+function looksLikeServerHtml(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.length < 10) return false;
+  if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) return true;
+  return SERVER_HTML_HINT_REGEX.test(trimmed) && SERVER_HTML_CLOSE_REGEX.test(trimmed);
+}
+
+function decodeHtmlEntities(text: string): string {
+  const named: Record<string, string> = {
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+    nbsp: ' ',
+    mdash: '—',
+    ndash: '–',
+    bull: '•',
+    middot: '·',
+    rsquo: "'",
+    lsquo: "'",
+    rdquo: '"',
+    ldquo: '"',
+  };
+
+  return text.replace(/&(#x[0-9a-fA-F]{1,6}|#\d{1,7}|[a-zA-Z]{2,12});/g, (full, entity: string) => {
+    if (entity.startsWith('#x') || entity.startsWith('#X')) {
+      const code = Number.parseInt(entity.slice(2), 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full;
+    }
+    if (entity.startsWith('#')) {
+      const code = Number.parseInt(entity.slice(1), 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full;
+    }
+    return named[entity.toLowerCase()] ?? full;
+  });
+}
+
+function stripTagBlocks(html: string, tagName: string): string {
+  const lowerTag = tagName.toLowerCase();
+  const openToken = `<${lowerTag}`;
+  const closeToken = `</${lowerTag}>`;
+  let out = '';
+  let cursor = 0;
+  const lower = html.toLowerCase();
+
+  while (cursor < html.length) {
+    const start = lower.indexOf(openToken, cursor);
+    if (start === -1) {
+      out += html.slice(cursor);
+      break;
+    }
+    const nextChar = lower[start + openToken.length];
+    if (nextChar && nextChar !== '>' && !/\s/.test(nextChar) && nextChar !== '/') {
+      out += html.slice(cursor, start + openToken.length);
+      cursor = start + openToken.length;
+      continue;
+    }
+    out += html.slice(cursor, start);
+    const end = lower.indexOf(closeToken, start + openToken.length);
+    if (end === -1) {
+      break;
+    }
+    cursor = end + closeToken.length;
+  }
+
+  return out;
+}
+
+function stripHtmlComments(html: string): string {
+  let out = '';
+  let cursor = 0;
+  while (cursor < html.length) {
+    const start = html.indexOf('<!--', cursor);
+    if (start === -1) {
+      out += html.slice(cursor);
+      break;
+    }
+    out += html.slice(cursor, start);
+    const end = html.indexOf('-->', start + 4);
+    if (end === -1) break;
+    cursor = end + 3;
+  }
+  return out;
+}
+
+function findServerJobPostingJsonLd(node: unknown, depth = 0): Record<string, unknown> | null {
+  if (!node || depth > 8) return null;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findServerJobPostingJsonLd(item, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (typeof node === 'object') {
+    const obj = node as Record<string, unknown>;
+    const rawType = obj['@type'];
+    if (rawType === 'JobPosting' || (Array.isArray(rawType) && rawType.includes('JobPosting'))) {
+      return obj;
+    }
+    if (Array.isArray(obj['@graph'])) {
+      return findServerJobPostingJsonLd(obj['@graph'], depth + 1);
+    }
+  }
+  return null;
+}
+
+function htmlToPlainTextServer(html: string): string {
+  let cleaned = stripHtmlComments(html);
+  for (const noisyTag of ['script', 'style', 'noscript', 'svg', 'template', 'iframe', 'nav', 'footer']) {
+    cleaned = stripTagBlocks(cleaned, noisyTag);
+  }
+  cleaned = cleaned
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<li\b[^>]*>/gi, '\n- ')
+    .replace(/<\/(?:p|div|section|article|main|h[1-6]|li|ul|ol|tr|header)>/gi, '\n')
+    .replace(/<[^>]{1,1000}>/g, ' ');
+
+  return decodeHtmlEntities(cleaned)
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function extractJobPostingTextFromHtmlServer(rawHtml: string): string {
+  const bounded = rawHtml.slice(0, 1_500_000);
+  const lower = bounded.toLowerCase();
+
+  // 1. Check JSON-LD JobPosting script blocks first
+  let searchPos = 0;
+  while (searchPos < bounded.length) {
+    const scriptStart = lower.indexOf('<script', searchPos);
+    if (scriptStart === -1) break;
+    const tagClose = lower.indexOf('>', scriptStart);
+    if (tagClose === -1) break;
+    const scriptEnd = lower.indexOf('</script>', tagClose);
+    if (scriptEnd === -1) break;
+
+    const openTag = lower.slice(scriptStart, tagClose + 1);
+    if (openTag.includes('application/ld+json')) {
+      const jsonContent = bounded.slice(tagClose + 1, scriptEnd).trim();
+      if (jsonContent && jsonContent.length <= 500_000) {
+        try {
+          const parsed = JSON.parse(jsonContent) as unknown;
+          const job = findServerJobPostingJsonLd(parsed);
+          if (job) {
+            const parts: string[] = [];
+            const title = typeof job.title === 'string' ? job.title.trim() : '';
+            const org = job.hiringOrganization as Record<string, unknown> | string | undefined;
+            const company =
+              typeof org === 'string'
+                ? org.trim()
+                : org && typeof org === 'object' && typeof org.name === 'string'
+                  ? org.name.trim()
+                  : '';
+            if (title) parts.push(company ? `${title} — ${company}` : title);
+            if (typeof job.description === 'string' && job.description.trim()) {
+              parts.push(htmlToPlainTextServer(job.description));
+            }
+            if (typeof job.qualifications === 'string' && job.qualifications.trim()) {
+              parts.push(`Qualifications:\n${htmlToPlainTextServer(job.qualifications)}`);
+            }
+            if (typeof job.responsibilities === 'string' && job.responsibilities.trim()) {
+              parts.push(`Responsibilities:\n${htmlToPlainTextServer(job.responsibilities)}`);
+            }
+            if (typeof job.skills === 'string' && job.skills.trim()) {
+              parts.push(`Skills: ${job.skills.trim()}`);
+            } else if (Array.isArray(job.skills)) {
+              const skillList = job.skills
+                .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                .map((s) => s.trim());
+              if (skillList.length > 0) parts.push(`Skills: ${skillList.join(', ')}`);
+            }
+            const structured = parts.join('\n\n').trim();
+            if (structured.length >= 40) {
+              return structured;
+            }
+          }
+        } catch {
+          // Ignore malformed JSON-LD blocks
+        }
+      }
+    }
+    searchPos = scriptEnd + 9;
+  }
+
+  // 2. Fallback: extract <title> + cleaned body text
+  const titleMatch = bounded.match(/<title[^>]*>([^<]{1,250})<\/title>/i);
+  const pageTitle = titleMatch ? decodeHtmlEntities(titleMatch[1]).trim() : '';
+
+  const bodyStart = lower.indexOf('<body');
+  let bodySegment = bounded;
+  if (bodyStart !== -1) {
+    const bodyTagEnd = lower.indexOf('>', bodyStart);
+    const bodyClose = lower.lastIndexOf('</body>');
+    if (bodyTagEnd !== -1) {
+      bodySegment =
+        bodyClose > bodyTagEnd ? bounded.slice(bodyTagEnd + 1, bodyClose) : bounded.slice(bodyTagEnd + 1);
+    }
+  } else {
+    bodySegment = stripTagBlocks(bounded, 'head');
+  }
+
+  const plainBody = htmlToPlainTextServer(bodySegment);
+  if (pageTitle && plainBody && !plainBody.toLowerCase().includes(pageTitle.toLowerCase().slice(0, 40))) {
+    return `${pageTitle}\n\n${plainBody}`.trim();
+  }
+  return (plainBody || pageTitle).trim();
+}
+
 /**
  * Maps errors to JSON-safe HTTP status codes (avoiding 403/502/503/504 which
  * reverse proxies may intercept and replace with HTML error pages).
@@ -588,15 +806,27 @@ Rules:
       return res.json(payload);
     }
 
-    // mode === 'text'
+    // mode === 'text' (supports both plain text and pasted HTML)
     if (typeof body.jobText !== 'string' || body.jobText.trim().length < 20) {
       throw new HttpError(
         400,
-        'Please paste a job description with at least 20 characters.'
+        'Please paste a job description or HTML with at least 20 characters.'
       );
     }
 
-    const trimmedJobText = body.jobText.trim().slice(0, 25000);
+    const rawJobInput = body.jobText.trim();
+    const cleanedJobInput = looksLikeServerHtml(rawJobInput)
+      ? extractJobPostingTextFromHtmlServer(rawJobInput)
+      : rawJobInput;
+
+    if (cleanedJobInput.length < 20) {
+      throw new HttpError(
+        422,
+        'Could not find readable job description text inside the pasted HTML. Make sure you copied the job posting content.'
+      );
+    }
+
+    const trimmedJobText = cleanedJobInput.slice(0, 25000);
     const cacheKey = makeCacheKey('job-text', { text: normalizeForCache(trimmedJobText) });
     const cached = jobExtractCache.get(cacheKey);
     if (cached) {

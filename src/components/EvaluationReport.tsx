@@ -163,25 +163,20 @@ export function EvaluationReport({
     }));
   }, [deepAnalysis, fallbackSuggestions, missingKeySet]);
 
-  const showSuggestedCvTab = Boolean(result && result.score <= 90);
-  const effectiveTab: ActiveTab =
-    activeTab === 'suggested' && !showSuggestedCvTab ? 'keywords' : activeTab;
+  const resumeAlreadyStrong = Boolean(result && result.score > 90);
 
   // Reset selected toggles whenever a new evaluation or deep analysis arrives
   useEffect(() => {
     setSelectedSuggestionIds([]);
     setCopiedSuggestionId(null);
     setCopiedImprovedCv(false);
-    if (result && result.score > 90) {
-      setActiveTab((prev) => (prev === 'suggested' ? 'keywords' : prev));
-    }
   }, [result, deepAnalysis]);
 
   // Auto-generate the Suggested CV when the user opens the tab and recommendations are ready
   useEffect(() => {
     if (
-      showSuggestedCvTab &&
-      effectiveTab === 'suggested' &&
+      !resumeAlreadyStrong &&
+      activeTab === 'suggested' &&
       result &&
       !improvedCv &&
       !isGeneratingImprovedCv &&
@@ -192,8 +187,8 @@ export function EvaluationReport({
       onGenerateImprovedCv();
     }
   }, [
-    showSuggestedCvTab,
-    effectiveTab,
+    resumeAlreadyStrong,
+    activeTab,
     result,
     improvedCv,
     isGeneratingImprovedCv,
@@ -927,10 +922,10 @@ export function EvaluationReport({
             <button
               type="button"
               role="tab"
-              aria-selected={effectiveTab === 'keywords'}
+              aria-selected={activeTab === 'keywords'}
               onClick={() => setActiveTab('keywords')}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                effectiveTab === 'keywords'
+                activeTab === 'keywords'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
@@ -940,35 +935,33 @@ export function EvaluationReport({
             <button
               type="button"
               role="tab"
-              aria-selected={effectiveTab === 'document'}
+              aria-selected={activeTab === 'document'}
               onClick={() => setActiveTab('document')}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                effectiveTab === 'document'
+                activeTab === 'document'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               Extracted text
             </button>
-            {showSuggestedCvTab && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={effectiveTab === 'suggested'}
-                onClick={() => setActiveTab('suggested')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  effectiveTab === 'suggested'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Suggested CV
-              </button>
-            )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'suggested'}
+              onClick={() => setActiveTab('suggested')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'suggested'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Suggested CV
+            </button>
           </div>
 
           {/* Filter Buttons for Keywords Table */}
-          {effectiveTab === 'keywords' && (
+          {activeTab === 'keywords' && (
             <div className="inline-flex items-center gap-1 text-xs">
               {(
                 [
@@ -994,7 +987,7 @@ export function EvaluationReport({
           )}
         </div>
 
-        {effectiveTab === 'keywords' ? (
+        {activeTab === 'keywords' ? (
           filteredKeywords.length === 0 ? (
             <p className="text-sm text-slate-500 py-8 text-center">
               No keywords in this category.
@@ -1047,7 +1040,7 @@ export function EvaluationReport({
               </table>
             </div>
           )
-        ) : effectiveTab === 'document' ? (
+        ) : activeTab === 'document' ? (
           <div>
             <p className="text-xs text-slate-500 mb-3">
               Keywords matched inside your resume are highlighted in green.
@@ -1069,7 +1062,29 @@ export function EvaluationReport({
           </div>
         ) : (
           <div>
-            {isGeneratingImprovedCv ? (
+            {resumeAlreadyStrong ? (
+              <div className="p-5 rounded-lg bg-emerald-50/70 border border-emerald-200 flex items-start gap-3">
+                <CheckCircle2
+                  className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-emerald-950">
+                    Your submitted resume already works well
+                  </p>
+                  <p className="text-xs sm:text-sm text-emerald-900/90 leading-relaxed">
+                    With a{' '}
+                    <span className="font-mono tabular-nums font-semibold">{result.score}%</span>{' '}
+                    keyword match (
+                    <span className="font-mono tabular-nums">
+                      {result.matchedCount}/{result.totalKeywords}
+                    </span>{' '}
+                    keywords matched), your current CV is already strongly aligned with this role
+                    and does not need a rewritten version.
+                  </p>
+                </div>
+              </div>
+            ) : isGeneratingImprovedCv ? (
               <div className="space-y-3 py-4" role="status" aria-live="polite">
                 <div className="flex items-center gap-2 text-xs text-slate-600">
                   <Loader2 className="w-3.5 h-3.5 text-blue-700 animate-spin" aria-hidden="true" />

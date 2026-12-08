@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { AlertCircle, Link2, Loader2, Plus, Search, X } from 'lucide-react';
 import { ExtractedJobContext } from '../lib/apiClient';
+import { looksLikeHtml, parseJobHtmlInput } from '../lib/htmlJobParser';
 import { parseKeywordInput } from '../lib/keywordMatcher';
 
 export type JobSourceMode = 'manual' | 'text' | 'url';
@@ -70,6 +71,8 @@ export function KeywordInput({
   isExtracting,
   extractError,
 }: KeywordInputProps) {
+  const [htmlNotice, setHtmlNotice] = useState<string | null>(null);
+
   const commitDraft = () => {
     const parsed = parseKeywordInput(draft);
     if (parsed.length > 0) {
@@ -97,6 +100,39 @@ export function KeywordInput({
       }
     }
   };
+
+  const handleJobTextPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = e.clipboardData.getData('text/plain');
+    if (!looksLikeHtml(pasted)) {
+      setHtmlNotice(null);
+      return;
+    }
+
+    const parsed = parseJobHtmlInput(pasted);
+    if (parsed.isHtml && parsed.text.length >= 20) {
+      e.preventDefault();
+      onJobOfferTextChange(parsed.text);
+      setHtmlNotice(
+        parsed.usedStructuredData
+          ? 'Parsed job posting from pasted HTML (structured job data detected).'
+          : 'Parsed readable job description from pasted HTML.'
+      );
+    }
+  };
+
+  const handleCleanRawHtml = () => {
+    const parsed = parseJobHtmlInput(jobOfferText);
+    if (parsed.isHtml && parsed.text.length >= 20) {
+      onJobOfferTextChange(parsed.text);
+      setHtmlNotice(
+        parsed.usedStructuredData
+          ? 'Parsed job posting from HTML (structured job data detected).'
+          : 'Parsed readable job description from HTML.'
+      );
+    }
+  };
+
+  const rawHtmlInTextarea = sourceMode === 'text' && looksLikeHtml(jobOfferText);
 
   const canExtract =
     !isExtracting &&
@@ -205,32 +241,59 @@ export function KeywordInput({
         </div>
       )}
 
-      {/* Tab 2: Job Offer Text */}
+      {/* Tab 2: Job Offer Text or HTML */}
       {sourceMode === 'text' && (
         <div className="space-y-3">
           <div>
             <div className="flex items-center justify-between gap-2 mb-1.5">
               <label htmlFor="job-offer-textarea" className="text-xs font-medium text-slate-600">
-                Job description
+                Job description or HTML
               </label>
-              {!jobOfferText.trim() && (
-                <button
-                  type="button"
-                  onClick={() => onJobOfferTextChange(SAMPLE_JOB_OFFER)}
-                  className="text-xs font-medium text-blue-700 hover:text-blue-800 underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Load sample job
-                </button>
-              )}
+              <div className="flex items-center gap-3">
+                {rawHtmlInTextarea && (
+                  <button
+                    type="button"
+                    onClick={handleCleanRawHtml}
+                    className="text-xs font-medium text-blue-700 hover:text-blue-800 underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Clean HTML
+                  </button>
+                )}
+                {!jobOfferText.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHtmlNotice(null);
+                      onJobOfferTextChange(SAMPLE_JOB_OFFER);
+                    }}
+                    className="text-xs font-medium text-blue-700 hover:text-blue-800 underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Load sample job
+                  </button>
+                )}
+              </div>
             </div>
             <textarea
               id="job-offer-textarea"
               value={jobOfferText}
-              onChange={(e) => onJobOfferTextChange(e.target.value)}
+              onChange={(e) => {
+                if (!e.target.value.trim()) setHtmlNotice(null);
+                onJobOfferTextChange(e.target.value);
+              }}
+              onPaste={handleJobTextPaste}
               rows={5}
-              placeholder="Paste the full job posting here (requirements, responsibilities, technologies)..."
+              placeholder="Paste the job posting text or raw HTML from a job page (requirements, responsibilities, technologies)..."
               className="w-full p-3 text-sm text-slate-900 placeholder:text-slate-400 bg-white border border-slate-300 rounded-lg resize-y min-h-[124px] leading-relaxed focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-colors"
             />
+            {htmlNotice && jobOfferText.trim() && (
+              <p className="text-xs text-emerald-700 mt-1.5">{htmlNotice}</p>
+            )}
+            {rawHtmlInTextarea && (
+              <p className="text-xs text-slate-500 mt-1.5">
+                HTML detected — it will be parsed automatically when extracting keywords, or click
+                Clean HTML to preview now.
+              </p>
+            )}
           </div>
 
           <div className="flex items-center justify-between gap-3">

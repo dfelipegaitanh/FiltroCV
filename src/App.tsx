@@ -23,6 +23,7 @@ import {
   evaluateCvVariables,
   generateResumeSuggestions,
 } from './lib/resumeAdvisor';
+import { looksLikeHtml, parseJobHtmlInput } from './lib/htmlJobParser';
 import { ResumeInputMode, ResumeUpload } from './components/ResumeUpload';
 import { JobSourceMode, KeywordInput } from './components/KeywordInput';
 import { EvaluationReport } from './components/EvaluationReport';
@@ -355,8 +356,17 @@ export default function App() {
   const performJobExtraction = async (): Promise<ExtractedJobContext | null> => {
     if (jobSourceMode === 'manual') return jobContext;
 
+    let normalizedJobText = jobOfferText.trim();
+    if (jobSourceMode === 'text' && looksLikeHtml(normalizedJobText)) {
+      const parsedHtml = parseJobHtmlInput(normalizedJobText);
+      if (parsedHtml.isHtml && parsedHtml.text.length >= 20) {
+        normalizedJobText = parsedHtml.text;
+        setJobOfferText(parsedHtml.text);
+      }
+    }
+
     const currentSignature =
-      jobSourceMode === 'url' ? `url:${jobUrl.trim()}` : `text:${jobOfferText.trim()}`;
+      jobSourceMode === 'url' ? `url:${jobUrl.trim()}` : `text:${normalizedJobText}`;
 
     setIsExtracting(true);
     setExtractError(null);
@@ -365,7 +375,7 @@ export default function App() {
       const extracted =
         jobSourceMode === 'url'
           ? await extractJobKeywords({ mode: 'url', url: jobUrl.trim() })
-          : await extractJobKeywords({ mode: 'text', jobText: jobOfferText.trim() });
+          : await extractJobKeywords({ mode: 'text', jobText: normalizedJobText });
 
       const safeKeywords = Array.isArray(extracted.keywords) ? extracted.keywords : [];
       if (safeKeywords.length === 0) {
