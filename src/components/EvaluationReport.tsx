@@ -163,17 +163,25 @@ export function EvaluationReport({
     }));
   }, [deepAnalysis, fallbackSuggestions, missingKeySet]);
 
+  const showSuggestedCvTab = Boolean(result && result.score <= 90);
+  const effectiveTab: ActiveTab =
+    activeTab === 'suggested' && !showSuggestedCvTab ? 'keywords' : activeTab;
+
   // Reset selected toggles whenever a new evaluation or deep analysis arrives
   useEffect(() => {
     setSelectedSuggestionIds([]);
     setCopiedSuggestionId(null);
     setCopiedImprovedCv(false);
+    if (result && result.score > 90) {
+      setActiveTab((prev) => (prev === 'suggested' ? 'keywords' : prev));
+    }
   }, [result, deepAnalysis]);
 
   // Auto-generate the Suggested CV when the user opens the tab and recommendations are ready
   useEffect(() => {
     if (
-      activeTab === 'suggested' &&
+      showSuggestedCvTab &&
+      effectiveTab === 'suggested' &&
       result &&
       !improvedCv &&
       !isGeneratingImprovedCv &&
@@ -184,7 +192,8 @@ export function EvaluationReport({
       onGenerateImprovedCv();
     }
   }, [
-    activeTab,
+    showSuggestedCvTab,
+    effectiveTab,
     result,
     improvedCv,
     isGeneratingImprovedCv,
@@ -918,10 +927,10 @@ export function EvaluationReport({
             <button
               type="button"
               role="tab"
-              aria-selected={activeTab === 'keywords'}
+              aria-selected={effectiveTab === 'keywords'}
               onClick={() => setActiveTab('keywords')}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'keywords'
+                effectiveTab === 'keywords'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
@@ -931,33 +940,35 @@ export function EvaluationReport({
             <button
               type="button"
               role="tab"
-              aria-selected={activeTab === 'document'}
+              aria-selected={effectiveTab === 'document'}
               onClick={() => setActiveTab('document')}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'document'
+                effectiveTab === 'document'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               Extracted text
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'suggested'}
-              onClick={() => setActiveTab('suggested')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'suggested'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Suggested CV
-            </button>
+            {showSuggestedCvTab && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === 'suggested'}
+                onClick={() => setActiveTab('suggested')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  effectiveTab === 'suggested'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Suggested CV
+              </button>
+            )}
           </div>
 
           {/* Filter Buttons for Keywords Table */}
-          {activeTab === 'keywords' && (
+          {effectiveTab === 'keywords' && (
             <div className="inline-flex items-center gap-1 text-xs">
               {(
                 [
@@ -983,7 +994,7 @@ export function EvaluationReport({
           )}
         </div>
 
-        {activeTab === 'keywords' ? (
+        {effectiveTab === 'keywords' ? (
           filteredKeywords.length === 0 ? (
             <p className="text-sm text-slate-500 py-8 text-center">
               No keywords in this category.
@@ -1036,7 +1047,7 @@ export function EvaluationReport({
               </table>
             </div>
           )
-        ) : activeTab === 'document' ? (
+        ) : effectiveTab === 'document' ? (
           <div>
             <p className="text-xs text-slate-500 mb-3">
               Keywords matched inside your resume are highlighted in green.
