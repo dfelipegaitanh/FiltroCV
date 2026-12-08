@@ -11,6 +11,8 @@ import {
   CvDeepAnalysis,
   ExtractedJobContext,
   extractJobKeywords,
+  generateImprovedCv,
+  ImprovedCvResult,
 } from './lib/apiClient';
 import {
   evaluateResume,
@@ -54,9 +56,13 @@ export default function App() {
   const [deepAnalysis, setDeepAnalysis] = useState<CvDeepAnalysis | null>(null);
   const [isAnalyzingDeep, setIsAnalyzingDeep] = useState(false);
   const [deepAnalysisError, setDeepAnalysisError] = useState<string | null>(null);
+  const [improvedCv, setImprovedCv] = useState<ImprovedCvResult | null>(null);
+  const [isGeneratingImprovedCv, setIsGeneratingImprovedCv] = useState(false);
+  const [improvedCvError, setImprovedCvError] = useState<string | null>(null);
   const [hasPendingChanges, setHasPendingChanges] = useState(false);
 
   const analysisSeqRef = useRef(0);
+  const improvedCvSeqRef = useRef(0);
 
   const activeResumeText = inputMode === 'file' ? (resume?.text ?? '') : pastedText.trim();
   const activeResumeLabel =
@@ -103,6 +109,13 @@ export default function App() {
     }
   };
 
+  const clearImprovedCvState = () => {
+    improvedCvSeqRef.current++;
+    setImprovedCv(null);
+    setImprovedCvError(null);
+    setIsGeneratingImprovedCv(false);
+  };
+
   const handleRemoveResume = () => {
     setResume(null);
     setParseError(null);
@@ -111,6 +124,7 @@ export default function App() {
       setEvaluatedSnapshot(null);
       setDeepAnalysis(null);
       setDeepAnalysisError(null);
+      clearImprovedCvState();
       setHasPendingChanges(false);
     }
   };
@@ -122,6 +136,7 @@ export default function App() {
       setEvaluatedSnapshot(null);
       setDeepAnalysis(null);
       setDeepAnalysisError(null);
+      clearImprovedCvState();
       setHasPendingChanges(false);
     } else {
       markDirtyIfEvaluated();
@@ -172,6 +187,50 @@ export default function App() {
     }
   };
 
+  const handleGenerateImprovedCv = async () => {
+    if (!result || !evaluatedSnapshot) return;
+    const seq = ++improvedCvSeqRef.current;
+    setIsGeneratingImprovedCv(true);
+    setImprovedCvError(null);
+
+    const activeSuggestions =
+      deepAnalysis && deepAnalysis.suggestions.length > 0
+        ? deepAnalysis.suggestions
+        : fallbackSuggestions;
+
+    try {
+      const generated = await generateImprovedCv({
+        resumeText: evaluatedSnapshot.text,
+        targetKeywords: result.keywords.map((k) => k.keyword),
+        missingKeywords: result.keywords.filter((k) => !k.found).map((k) => k.keyword),
+        suggestions: activeSuggestions,
+        jobContext: jobContext
+          ? {
+              jobTitle: jobContext.jobTitle,
+              company: jobContext.company,
+              summary: jobContext.summary,
+            }
+          : null,
+      });
+
+      if (seq === improvedCvSeqRef.current) {
+        setImprovedCv(generated);
+      }
+    } catch (err) {
+      if (seq === improvedCvSeqRef.current) {
+        setImprovedCvError(
+          err instanceof Error
+            ? err.message
+            : 'Could not generate the suggested resume right now.'
+        );
+      }
+    } finally {
+      if (seq === improvedCvSeqRef.current) {
+        setIsGeneratingImprovedCv(false);
+      }
+    }
+  };
+
   const handleLoadSample = () => {
     const sample = createSampleResume();
     setParseError(null);
@@ -196,6 +255,7 @@ export default function App() {
       label: inputMode === 'text' ? 'Pasted resume text (sample)' : sample.fileName,
     });
     setHasPendingChanges(false);
+    clearImprovedCvState();
     void runDeepAnalysis(sample.text, sampleEvaluation, null);
   };
 
@@ -301,6 +361,7 @@ export default function App() {
     setDeepAnalysis(null);
     setDeepAnalysisError(null);
     setIsAnalyzingDeep(false);
+    clearImprovedCvState();
     setHasPendingChanges(false);
   };
 
@@ -367,6 +428,7 @@ export default function App() {
       label: activeResumeLabel ?? 'Resume',
     });
     setHasPendingChanges(false);
+    clearImprovedCvState();
     void runDeepAnalysis(activeResumeText, evaluation, activeJobContext);
   };
 
@@ -586,6 +648,12 @@ export default function App() {
                 if (result && evaluatedSnapshot) {
                   void runDeepAnalysis(evaluatedSnapshot.text, result, jobContext);
                 }
+              }}
+              improvedCv={improvedCv}
+              isGeneratingImprovedCv={isGeneratingImprovedCv}
+              improvedCvError={improvedCvError}
+              onGenerateImprovedCv={() => {
+                void handleGenerateImprovedCv();
               }}
               resumeText={evaluatedSnapshot?.text ?? null}
               resumeFileName={evaluatedSnapshot?.label ?? null}

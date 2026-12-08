@@ -135,3 +135,38 @@ export async function analyzeResumeContent(params: {
     suggestions: sanitizedSuggestions,
   };
 }
+
+export interface ImprovedCvResult {
+  improvedResumeText: string;
+  appliedChanges: string[];
+  preservedStyleNotes: string;
+}
+
+export async function generateImprovedCv(params: {
+  resumeText: string;
+  targetKeywords: string[];
+  missingKeywords: string[];
+  suggestions: ResumeSuggestion[];
+  jobContext?: {
+    jobTitle?: string;
+    company?: string;
+    summary?: string;
+  } | null;
+}): Promise<ImprovedCvResult> {
+  const raw = await postJson<Partial<ImprovedCvResult>>('/api/generate-improved-cv', params);
+  const improvedResumeText =
+    typeof raw.improvedResumeText === 'string' ? raw.improvedResumeText.trim() : '';
+
+  if (!improvedResumeText) {
+    throw new Error('Could not generate the suggested resume. Please try again.');
+  }
+
+  return {
+    improvedResumeText,
+    appliedChanges: Array.isArray(raw.appliedChanges)
+      ? raw.appliedChanges.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+      : [],
+    preservedStyleNotes:
+      typeof raw.preservedStyleNotes === 'string' ? raw.preservedStyleNotes.trim() : '',
+  };
+}

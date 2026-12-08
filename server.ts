@@ -846,6 +846,174 @@ Output instructions in natural, crisp English:
   }
 });
 
+interface ImprovedCvResponse {
+  improvedResumeText?: string;
+  appliedChanges?: string[];
+  preservedStyleNotes?: string;
+}
+
+app.post('/api/generate-improved-cv', async (req, res) => {
+  try {
+    const body = req.body as Record<string, unknown>;
+    const resumeText = typeof body?.resumeText === 'string' ? body.resumeText.trim() : '';
+
+    if (resumeText.length < 20) {
+      throw new HttpError(400, 'Resume content is too short to generate an improved version.');
+    }
+
+    const targetKeywords = normalizeKeywordList(body.targetKeywords);
+    const missingKeywords = normalizeKeywordList(body.missingKeywords);
+
+    const rawSuggestions = Array.isArray(body.suggestions) ? body.suggestions : [];
+    const normalizedSuggestions = rawSuggestions
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .slice(0, 12)
+      .map((item) => ({
+        section: typeof item.section === 'string' ? item.section.trim() : 'Work Experience',
+        title: typeof item.title === 'string' ? item.title.trim() : '',
+        detail: typeof item.detail === 'string' ? item.detail.trim() : '',
+        suggestedText: typeof item.suggestedText === 'string' ? item.suggestedText.trim() : '',
+        keywordsCovered: normalizeKeywordList(item.keywordsCovered),
+      }))
+      .filter((s) => s.title || s.suggestedText);
+
+    const jobContext =
+      typeof body.jobContext === 'object' && body.jobContext !== null
+        ? (body.jobContext as Record<string, unknown>)
+        : null;
+    const jobTitle = typeof jobContext?.jobTitle === 'string' ? jobContext.jobTitle.trim() : '';
+    const company = typeof jobContext?.company === 'string' ? jobContext.company.trim() : '';
+    const jobSummary = typeof jobContext?.summary === 'string' ? jobContext.summary.trim() : '';
+
+    const ai = getGeminiClient();
+
+    const suggestionsBlock =
+      normalizedSuggestions.length > 0
+        ? normalizedSuggestions
+            .map((s, idx) => {
+              const lines = [`${idx + 1}. [${s.section}] ${s.title}`];
+              if (s.detail) lines.push(`   Reason: ${s.detail}`);
+              if (s.suggestedText) lines.push(`   Suggested wording: ${s.suggestedText}`);
+              if (s.keywordsCovered.length > 0) {
+                lines.push(`   Keywords to cover: ${s.keywordsCovered.join(', ')}`);
+              }
+              return lines.join('\n');
+            })
+            .join('\n')
+        : 'Strengthen clarity, action verbs, measurable impact, and keyword alignment.';
+
+    const jobBlock =
+      jobTitle || jobSummary
+        ? `TARGET ROLE:
+- Role: ${jobTitle || 'Not specified'}${company ? ` (${company})` : ''}
+- Summary: ${jobSummary || 'Not specified'}`
+        : 'TARGET ROLE: Align with the target keywords listed below.';
+
+    const prompt = `You are a meticulous resume editor.
+Rewrite the candidate's resume below into a complete, ready-to-use example CV that:
+1. STRICTLY PRESERVES THE ORIGINAL STYLE AND FORMAT of the input resume:
+   - Keep the same overall layout, section order, heading capitalization/style (e.g., ALL CAPS vs Title Case), bullet markers (-, •, etc.), separator style (|, ·, —), date format, tone, and conciseness.
+   - Keep the SAME language as the original resume (if the resume is in Spanish, write improvedResumeText in Spanish; if in English, write it in English).
+   - Keep the candidate's real identity, contact info, employers, job titles, dates, degrees, and background intact. Never fabricate fake companies or degrees.
+   - If a recommendation asks for a metric or contact detail that is not present in the original resume, use a clean bracketed placeholder like [X%] or [your.email@domain.com] so the candidate can fill in their real figure.
+2. APPLIES EVERY RECOMMENDATION AND COVERS MISSING KEYWORDS:
+   - Incorporate ALL recommendations listed below into their corresponding sections naturally.
+   - Naturally weave all target/missing keywords into the appropriate sections (Professional Summary, Work Experience, Technical Skills, Projects & Certifications) using their exact standard spelling so ATS filters match them cleanly.
+   - Replace passive phrasing with strong action verbs and clearer impact framing.
+   - Do NOT wrap the resume in markdown code fences or add explanatory commentary inside improvedResumeText — output clean plain-text resume formatting only.
+
+${jobBlock}
+
+TARGET KEYWORDS (${targetKeywords.length}): ${targetKeywords.join(', ') || 'None'}
+MISSING KEYWORDS TO INCORPORATE (${missingKeywords.length}): ${missingKeywords.join(', ') || 'None'}
+
+RECOMMENDATIONS TO APPLY:
+${suggestionsBlock}
+
+ORIGINAL RESUME:
+${resumeText.slice(0, 25000)}
+
+Return JSON matching the schema:
+- "improvedResumeText": the full improved resume preserving the exact original style and structure.
+- "appliedChanges": 3 to 6 concise bullet points (in English) summarizing the concrete edits applied.
+- "preservedStyleNotes": 1 short sentence (in English) describing which original layout/style traits were preserved.`;
+
+    const improvedCvSchema = {
+      type: Type.OBJECT,
+      properties: {
+        improvedResumeText: {
+          type: Type.STRING,
+          description:
+            'Complete rewritten plain-text resume preserving the original style, layout, and language while applying all recommendations.',
+        },
+        appliedChanges: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: '3 to 6 concise English summaries of the edits incorporated.',
+        },
+        preservedStyleNotes: {
+          type: Type.STRING,
+          description: '1 short English sentence noting the original style traits preserved.',
+        },
+      },
+      required: ['improvedResumeText', 'appliedChanges', 'preservedStyleNotes'],
+    };
+
+    const parsed = await withModelFallback(
+      async () => {
+        const response = await ai.models.generateContent({
+          model: FAST_TEXT_MODEL,
+          contents: prompt,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            responseMimeType: 'application/json',
+            responseSchema: improvedCvSchema,
+          },
+        });
+        return parseJsonFromModelText<ImprovedCvResponse>(response.text);
+      },
+      async () => {
+        const response = await ai.models.generateContent({
+          model: URL_CONTEXT_MODEL,
+          contents: prompt,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: improvedCvSchema,
+          },
+        });
+        return parseJsonFromModelText<ImprovedCvResponse>(response.text);
+      }
+    );
+
+    const improvedResumeText =
+      typeof parsed.improvedResumeText === 'string' ? parsed.improvedResumeText.trim() : '';
+
+    if (!improvedResumeText) {
+      throw new HttpError(500, 'Could not generate the improved resume right now. Please try again.');
+    }
+
+    const appliedChanges = Array.isArray(parsed.appliedChanges)
+      ? parsed.appliedChanges
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .slice(0, 8)
+          .map((item) => item.trim())
+      : [];
+
+    const preservedStyleNotes =
+      typeof parsed.preservedStyleNotes === 'string' ? parsed.preservedStyleNotes.trim() : '';
+
+    return res.json({
+      improvedResumeText,
+      appliedChanges,
+      preservedStyleNotes,
+    });
+  } catch (err) {
+    const httpErr = mapGeminiError(err);
+    return res.status(httpErr.status).json({ error: httpErr.message });
+  }
+});
+
 // Prevent any unknown /api/* path from falling through to HTML SPA fallback
 app.all('/api/{*splat}', (_req, res) => {
   return res.status(404).json({ error: 'API endpoint not found.' });

@@ -7,15 +7,17 @@ import {
   Check,
   CheckCircle2,
   ClipboardCopy,
+  Download,
   FileSearch,
   Lightbulb,
   Loader2,
   RotateCcw,
   XCircle,
 } from 'lucide-react';
-import { CvDeepAnalysis, ExtractedJobContext } from '../lib/apiClient';
+import { CvDeepAnalysis, ExtractedJobContext, ImprovedCvResult } from '../lib/apiClient';
 import {
   buildHighlightedSegments,
+  evaluateResume,
   EvaluationResult,
   EvaluationVerdict,
 } from '../lib/keywordMatcher';
@@ -35,12 +37,16 @@ interface EvaluationReportProps {
   isAnalyzingDeep: boolean;
   deepAnalysisError: string | null;
   onRetryDeepAnalysis?: () => void;
+  improvedCv: ImprovedCvResult | null;
+  isGeneratingImprovedCv: boolean;
+  improvedCvError: string | null;
+  onGenerateImprovedCv?: () => void;
   resumeText: string | null;
   resumeFileName: string | null;
   hasPendingChanges: boolean;
 }
 
-type ActiveTab = 'keywords' | 'document';
+type ActiveTab = 'keywords' | 'document' | 'suggested';
 type KeywordFilter = 'all' | 'found' | 'missing';
 
 function normalizeKey(str: string): string {
@@ -95,6 +101,10 @@ export function EvaluationReport({
   isAnalyzingDeep,
   deepAnalysisError,
   onRetryDeepAnalysis,
+  improvedCv,
+  isGeneratingImprovedCv,
+  improvedCvError,
+  onGenerateImprovedCv,
   resumeText,
   resumeFileName,
   hasPendingChanges,
@@ -103,6 +113,8 @@ export function EvaluationReport({
   const [filter, setFilter] = useState<KeywordFilter>('all');
   const [copiedMissing, setCopiedMissing] = useState(false);
   const [copiedSuggestionId, setCopiedSuggestionId] = useState<string | null>(null);
+  const [copiedImprovedCv, setCopiedImprovedCv] = useState(false);
+  const [highlightImprovedKeywords, setHighlightImprovedKeywords] = useState(true);
   const [selectedSuggestionIds, setSelectedSuggestionIds] = useState<string[]>([]);
 
   const missingKeywords = useMemo(
@@ -127,6 +139,17 @@ export function EvaluationReport({
     return buildHighlightedSegments(resumeText, result.allRanges);
   }, [result, resumeText]);
 
+  const improvedCvEvaluation = useMemo(() => {
+    if (!result || !improvedCv?.improvedResumeText) return null;
+    const allKeywords = result.keywords.map((k) => k.keyword);
+    return evaluateResume(improvedCv.improvedResumeText, allKeywords, result.threshold);
+  }, [result, improvedCv]);
+
+  const improvedHighlightedSegments = useMemo(() => {
+    if (!improvedCv?.improvedResumeText || !improvedCvEvaluation) return [];
+    return buildHighlightedSegments(improvedCv.improvedResumeText, improvedCvEvaluation.allRanges);
+  }, [improvedCv, improvedCvEvaluation]);
+
   const displayedSuggestions = useMemo(() => {
     const rawList =
       deepAnalysis && deepAnalysis.suggestions.length > 0
@@ -144,7 +167,31 @@ export function EvaluationReport({
   useEffect(() => {
     setSelectedSuggestionIds([]);
     setCopiedSuggestionId(null);
+    setCopiedImprovedCv(false);
   }, [result, deepAnalysis]);
+
+  // Auto-generate the Suggested CV when the user opens the tab and recommendations are ready
+  useEffect(() => {
+    if (
+      activeTab === 'suggested' &&
+      result &&
+      !improvedCv &&
+      !isGeneratingImprovedCv &&
+      !improvedCvError &&
+      !isAnalyzingDeep &&
+      onGenerateImprovedCv
+    ) {
+      onGenerateImprovedCv();
+    }
+  }, [
+    activeTab,
+    result,
+    improvedCv,
+    isGeneratingImprovedCv,
+    improvedCvError,
+    isAnalyzingDeep,
+    onGenerateImprovedCv,
+  ]);
 
   const groupedSuggestions = useMemo(() => {
     const groups = new Map<ResumeSection, ResumeSuggestion[]>();
@@ -255,6 +302,34 @@ export function EvaluationReport({
     } catch {
       // Clipboard API unavailable in restricted contexts
     }
+  };
+
+  const handleCopyImprovedCv = async () => {
+    if (!improvedCv?.improvedResumeText) return;
+    try {
+      await navigator.clipboard.writeText(improvedCv.improvedResumeText);
+      setCopiedImprovedCv(true);
+      window.setTimeout(() => setCopiedImprovedCv(false), 2000);
+    } catch {
+      // Clipboard API unavailable in restricted contexts
+    }
+  };
+
+  const handleDownloadImprovedCv = () => {
+    if (!improvedCv?.improvedResumeText) return;
+    const baseName = (resumeFileName ?? 'resume')
+      .replace(/\.[^.]+$/, '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .slice(0, 48);
+    const blob = new Blob([improvedCv.improvedResumeText], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `${baseName || 'resume'}_suggested.txt`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
   };
 
   if (!result) {
@@ -866,6 +941,19 @@ export function EvaluationReport({
             >
               Extracted text
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'suggested'}
+              onClick={() => setActiveTab('suggested')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'suggested'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Suggested CV
+            </button>
           </div>
 
           {/* Filter Buttons for Keywords Table */}
@@ -948,7 +1036,7 @@ export function EvaluationReport({
               </table>
             </div>
           )
-        ) : (
+        ) : activeTab === 'document' ? (
           <div>
             <p className="text-xs text-slate-500 mb-3">
               Keywords matched inside your resume are highlighted in green.
@@ -967,6 +1055,213 @@ export function EvaluationReport({
                 )
               )}
             </div>
+          </div>
+        ) : (
+          <div>
+            {isGeneratingImprovedCv ? (
+              <div className="space-y-3 py-4" role="status" aria-live="polite">
+                <div className="flex items-center gap-2 text-xs text-slate-600">
+                  <Loader2 className="w-3.5 h-3.5 text-blue-700 animate-spin" aria-hidden="true" />
+                  <span>
+                    Drafting an improved CV in your original style with all recommendations applied…
+                  </span>
+                </div>
+                <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div className="h-4 w-1/3 bg-slate-200/80 rounded animate-pulse" />
+                  <div className="h-3 w-2/3 bg-slate-200/60 rounded animate-pulse" />
+                  <div className="pt-2 space-y-2">
+                    <div className="h-3 w-full bg-slate-200/60 rounded animate-pulse" />
+                    <div className="h-3 w-11/12 bg-slate-200/60 rounded animate-pulse" />
+                    <div className="h-3 w-5/6 bg-slate-200/60 rounded animate-pulse" />
+                  </div>
+                  <div className="pt-2 space-y-2">
+                    <div className="h-3 w-1/4 bg-slate-200/80 rounded animate-pulse" />
+                    <div className="h-3 w-full bg-slate-200/60 rounded animate-pulse" />
+                    <div className="h-3 w-4/5 bg-slate-200/60 rounded animate-pulse" />
+                  </div>
+                </div>
+              </div>
+            ) : isAnalyzingDeep && !improvedCv ? (
+              <div className="py-6 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs text-slate-600">
+                  <Loader2 className="w-3.5 h-3.5 text-blue-700 animate-spin" aria-hidden="true" />
+                  <span>
+                    Finishing your resume recommendations so the suggested CV includes every edit…
+                  </span>
+                </div>
+                {onGenerateImprovedCv && (
+                  <button
+                    type="button"
+                    onClick={onGenerateImprovedCv}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 bg-white border border-slate-200 hover:border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Generate now
+                  </button>
+                )}
+              </div>
+            ) : improvedCvError ? (
+              <div
+                className="flex items-start justify-between gap-3 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800"
+                role="alert"
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{improvedCvError}</span>
+                </div>
+                {onGenerateImprovedCv && (
+                  <button
+                    type="button"
+                    onClick={onGenerateImprovedCv}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-amber-900 bg-white border border-amber-300 hover:bg-amber-100/60 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                  >
+                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                    <span>Retry</span>
+                  </button>
+                )}
+              </div>
+            ) : improvedCv ? (
+              <div className="space-y-4">
+                {/* Verified score delta + utility actions */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                    {improvedCvEvaluation && (
+                      <>
+                        <span className="text-slate-500">Verified match:</span>
+                        <span className="font-mono tabular-nums font-medium text-slate-700">
+                          {result.score}%
+                        </span>
+                        <ArrowRight className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                        <span className="font-mono tabular-nums font-semibold text-emerald-700">
+                          {improvedCvEvaluation.score}%
+                        </span>
+                        <span className="text-slate-300" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="font-mono tabular-nums text-slate-600">
+                          {improvedCvEvaluation.matchedCount}/{improvedCvEvaluation.totalKeywords}{' '}
+                          keywords matched
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setHighlightImprovedKeywords((prev) => !prev)}
+                      className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        highlightImprovedKeywords
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-white border-slate-200 text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {highlightImprovedKeywords ? 'Highlights on' : 'Highlights off'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleCopyImprovedCv}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 bg-white border border-slate-200 hover:border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                    >
+                      {copiedImprovedCv ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <ClipboardCopy className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Copy CV</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleDownloadImprovedCv}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 bg-white border border-slate-200 hover:border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                    >
+                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Download .txt</span>
+                    </button>
+
+                    {onGenerateImprovedCv && (
+                      <button
+                        type="button"
+                        onClick={onGenerateImprovedCv}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                      >
+                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                        <span>Regenerate</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {improvedCv.preservedStyleNotes && (
+                  <p className="text-xs text-slate-500 leading-relaxed">
+                    {improvedCv.preservedStyleNotes}
+                  </p>
+                )}
+
+                {/* Suggested CV document preview */}
+                <div className="p-4 sm:p-5 rounded-lg bg-slate-50 border border-slate-200 max-h-[520px] overflow-y-auto text-sm text-slate-800 whitespace-pre-wrap leading-relaxed font-sans">
+                  {highlightImprovedKeywords && improvedHighlightedSegments.length > 0
+                    ? improvedHighlightedSegments.map((seg, i) =>
+                        seg.highlighted ? (
+                          <mark
+                            key={i}
+                            className="bg-emerald-100 text-emerald-950 rounded-xs px-0.5 font-medium"
+                          >
+                            {seg.text}
+                          </mark>
+                        ) : (
+                          <span key={i}>{seg.text}</span>
+                        )
+                      )
+                    : improvedCv.improvedResumeText}
+                </div>
+
+                {/* Unboxed summary of applied edits */}
+                {improvedCv.appliedChanges.length > 0 && (
+                  <div className="pt-2 border-t border-slate-200">
+                    <p className="text-xs font-semibold text-slate-900 mb-2">
+                      Recommendations applied in this example
+                    </p>
+                    <ul className="space-y-1.5">
+                      {improvedCv.appliedChanges.map((change, idx) => (
+                        <li
+                          key={idx}
+                          className="flex items-start gap-2 text-xs text-slate-600 leading-relaxed"
+                        >
+                          <Check
+                            className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5"
+                            aria-hidden="true"
+                          />
+                          <span>{change}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="py-8 text-center space-y-3">
+                <p className="text-sm text-slate-600 max-w-md mx-auto">
+                  Generate a complete example CV that keeps your original style and structure while
+                  weaving in every recommendation and missing keyword.
+                </p>
+                {onGenerateImprovedCv && (
+                  <button
+                    type="button"
+                    onClick={onGenerateImprovedCv}
+                    className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                  >
+                    Generate suggested CV
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
       </section>
