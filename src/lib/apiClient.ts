@@ -1,4 +1,7 @@
-import { ResumeSuggestion } from './resumeAdvisor';
+import {
+  normalizeResumeSection,
+  ResumeSuggestion,
+} from './resumeAdvisor';
 
 export interface ExtractedJobContext {
   jobTitle: string;
@@ -97,6 +100,28 @@ export async function analyzeResumeContent(params: {
       ? raw.cvQuality
       : 'regular';
 
+  const sanitizedSuggestions: ResumeSuggestion[] = Array.isArray(raw.suggestions)
+    ? raw.suggestions
+        .filter((s): s is ResumeSuggestion => Boolean(s && typeof s.title === 'string'))
+        .map((s, idx) => ({
+          id: typeof s.id === 'string' && s.id.trim() ? s.id : `ai-suggestion-${idx}`,
+          section: normalizeResumeSection(s.section),
+          priority: s.priority === 'alta' ? 'alta' : 'media',
+          category: typeof s.category === 'string' && s.category.trim() ? s.category : 'Content',
+          title: s.title.trim(),
+          detail: typeof s.detail === 'string' ? s.detail.trim() : '',
+          suggestedText:
+            typeof s.suggestedText === 'string' && s.suggestedText.trim()
+              ? s.suggestedText.trim()
+              : undefined,
+          keywordsCovered: Array.isArray(s.keywordsCovered)
+            ? s.keywordsCovered.filter(
+                (kw): kw is string => typeof kw === 'string' && kw.trim().length > 0
+              )
+            : [],
+        }))
+    : [];
+
   return {
     cvQuality,
     cvQualityLabel:
@@ -107,6 +132,6 @@ export async function analyzeResumeContent(params: {
     strengths: Array.isArray(raw.strengths)
       ? raw.strengths.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
       : [],
-    suggestions: Array.isArray(raw.suggestions) ? raw.suggestions : [],
+    suggestions: sanitizedSuggestions,
   };
 }

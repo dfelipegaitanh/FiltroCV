@@ -251,12 +251,65 @@ interface AnalyzedCvResponse {
   overallSummary: string;
   strengths: string[];
   suggestions: Array<{
+    section: string;
     priority: 'alta' | 'media';
     category: string;
     title: string;
     detail: string;
-    example?: string;
+    suggestedText?: string;
+    keywordsCovered?: string[];
   }>;
+}
+
+function normalizeServerSection(raw: unknown): string {
+  if (typeof raw !== 'string') return 'Work Experience';
+  const lower = raw.trim().toLowerCase();
+  if (lower.includes('summary') || lower.includes('profile') || lower.includes('objective')) {
+    return 'Professional Summary';
+  }
+  if (lower.includes('skill') || lower.includes('tech') || lower.includes('tool')) {
+    return 'Technical Skills';
+  }
+  if (lower.includes('project') || lower.includes('certif')) {
+    return 'Projects & Certifications';
+  }
+  if (lower.includes('education') || lower.includes('contact') || lower.includes('header')) {
+    return 'Education & Contact';
+  }
+  return 'Work Experience';
+}
+
+function filterToActualMissingKeywords(
+  claimed: unknown,
+  missingKeywords: string[]
+): string[] {
+  if (!Array.isArray(claimed) || missingKeywords.length === 0) return [];
+  const missingMap = new Map<string, string>();
+  for (const mk of missingKeywords) {
+    const norm = mk
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+    missingMap.set(norm, mk);
+  }
+
+  const seen = new Set<string>();
+  const validated: string[] = [];
+  for (const item of claimed) {
+    if (typeof item !== 'string') continue;
+    const norm = item
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+    const canonical = missingMap.get(norm);
+    if (canonical && !seen.has(norm)) {
+      seen.add(norm);
+      validated.push(canonical);
+    }
+  }
+  return validated;
 }
 
 const app = express();
@@ -446,14 +499,10 @@ app.post('/api/analyze-cv', async (req, res) => {
 - Summary: ${jobSummary || 'Not specified'}`
       : 'JOB CONTEXT: Direct evaluation against a target keyword list.';
 
-    const prompt = `You are a hiring specialist and resume reviewer.
-Give an honest, direct assessment of whether the following resume is GOOD ("bien"), FAIR ("regular"), or POOR ("mal"), considering:
-1. Alignment with the target keywords and role.
-2. Structure and essential sections (summary, experience, education, skills, contact details).
-3. Impact and measurable results (concrete metrics vs. generic task lists).
-4. Writing clarity (action verbs, conciseness, scannability).
+    const prompt = `You are a hiring specialist and resume editor.
+Evaluate whether the following resume is GOOD ("bien"), FAIR ("regular"), or POOR ("mal"), and generate a concrete, section-by-section editing plan showing EXACTLY what to change to cover all missing keywords and strengthen the resume.
 
-EXACT MATCH METRICS (do not contradict these or invent different percentages):
+EXACT MATCH METRICS (never contradict these or invent different percentages):
 - Keyword match score: ${score}% (minimum threshold: ${threshold}%)
 - Matched keywords (${matchedKeywords.length}): ${matchedKeywords.join(', ') || 'None'}
 - Missing keywords (${missingKeywords.length}): ${missingKeywords.join(', ') || 'None'}
@@ -463,12 +512,19 @@ ${jobContextBlock}
 CANDIDATE RESUME:
 ${resumeText.slice(0, 25000)}
 
-Output instructions in natural, direct English:
-- "cvQuality": must be exactly "bien" (well-crafted, clear, strong resume), "regular" (solid base with notable gaps), or "mal" (weak, sparse, unstructured, or poorly aligned).
-- "cvQualityLabel": short 3 to 7 word headline indicating overall resume quality (e.g., "Your resume is well-structured", "Your resume is fair and needs adjustments", "Your resume needs major improvements").
-- "overallSummary": 2 to 3 clear sentences stating directly whether the resume is strong or weak, why, and how ready it is for this role.
+Output instructions in natural, crisp English:
+- "cvQuality": must be exactly "bien", "regular", or "mal".
+- "cvQualityLabel": short 3 to 7 word headline on overall resume quality.
+- "overallSummary": 2 to 3 clear sentences stating directly whether the resume is strong or weak, why, and how well it fits the role.
 - "strengths": 2 to 3 real strengths observed in this resume.
-- "suggestions": 3 to 5 specific, actionable suggestions tailored to this resume (including how to incorporate missing keywords, how to quantify achievements from their actual experience, or structural/writing fixes). Include a short "example" rewrite when helpful.`;
+- "suggestions": 4 to 7 concrete, actionable edits grouped across the most relevant resume sections.
+  - Each suggestion MUST set "section" to one of:
+    "Professional Summary", "Work Experience", "Technical Skills", "Projects & Certifications", "Education & Contact".
+  - IMPORTANT: Cover EVERY missing keyword across the appropriate suggestions (e.g., place technical tools/skills in "Technical Skills" and/or realistic bullet points in "Work Experience" or "Projects & Certifications", and role positioning in "Professional Summary").
+  - "title": concise instruction of what to change (e.g., "Weave Docker and AWS into your CloudPeak Tech experience").
+  - "detail": 1-2 sentences explaining why this edit closes the gap or strengthens the resume.
+  - "suggestedText": ready-to-copy resume wording tailored to this candidate's actual background (a bullet point, updated summary, or skills line — no markdown headings, ready to paste directly).
+  - "keywordsCovered": array of exact strings copied ONLY from the Missing keywords list above that are explicitly included in "suggestedText" (use an empty array [] if the edit is purely structural/impact-focused without adding missing keywords).`;
 
     const parsed = await withRetry(async () => {
       const response = await ai.models.generateContent({
@@ -502,28 +558,46 @@ Output instructions in natural, direct English:
                 items: {
                   type: Type.OBJECT,
                   properties: {
+                    section: {
+                      type: Type.STRING,
+                      description:
+                        'One of: "Professional Summary", "Work Experience", "Technical Skills", "Projects & Certifications", "Education & Contact".',
+                    },
                     priority: {
                       type: Type.STRING,
                       description: 'Must be "alta" or "media".',
                     },
                     category: {
                       type: Type.STRING,
-                      description: 'Short category in English (e.g. Keywords, Impact, Writing, Structure).',
+                      description: 'Short category in English (e.g. Missing keywords, Impact, Writing, Structure).',
                     },
                     title: {
                       type: Type.STRING,
-                      description: 'Short actionable suggestion title in English.',
+                      description: 'Short actionable description of what to change.',
                     },
                     detail: {
                       type: Type.STRING,
-                      description: 'Concrete explanation grounded in this resume in English.',
+                      description: 'Concrete explanation grounded in this resume.',
                     },
-                    example: {
+                    suggestedText: {
                       type: Type.STRING,
-                      description: 'Optional brief rewrite example in English.',
+                      description: 'Copy-ready resume wording incorporating the suggested change.',
+                    },
+                    keywordsCovered: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description: 'Exact missing keywords from the input list covered by suggestedText.',
                     },
                   },
-                  required: ['priority', 'category', 'title', 'detail'],
+                  required: [
+                    'section',
+                    'priority',
+                    'category',
+                    'title',
+                    'detail',
+                    'suggestedText',
+                    'keywordsCovered',
+                  ],
                 },
               },
             },
@@ -543,16 +617,55 @@ Output instructions in natural, direct English:
     const sanitizedSuggestions = Array.isArray(parsed.suggestions)
       ? parsed.suggestions
           .filter((s) => s && typeof s.title === 'string' && typeof s.detail === 'string')
-          .slice(0, 6)
+          .slice(0, 8)
           .map((s, idx) => ({
             id: `ai-suggestion-${idx}`,
+            section: normalizeServerSection(s.section),
             priority: s.priority === 'alta' ? 'alta' : 'media',
             category: typeof s.category === 'string' && s.category.trim() ? s.category.trim() : 'Content',
             title: s.title.trim(),
             detail: s.detail.trim(),
-            example: typeof s.example === 'string' && s.example.trim() ? s.example.trim() : undefined,
+            suggestedText:
+              typeof s.suggestedText === 'string' && s.suggestedText.trim()
+                ? s.suggestedText.trim()
+                : undefined,
+            keywordsCovered: filterToActualMissingKeywords(s.keywordsCovered, missingKeywords),
           }))
       : [];
+
+    // Ensure any missing keyword not yet covered by AI suggestions gets a concrete Technical Skills edit
+    const coveredSet = new Set(
+      sanitizedSuggestions.flatMap((s) =>
+        s.keywordsCovered.map((k) =>
+          k
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+        )
+      )
+    );
+    const uncoveredMissing = missingKeywords.filter(
+      (mk) =>
+        !coveredSet.has(
+          mk
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+        )
+    );
+    if (uncoveredMissing.length > 0) {
+      sanitizedSuggestions.push({
+        id: 'ai-suggestion-remaining-keywords',
+        section: 'Technical Skills',
+        priority: 'alta',
+        category: 'Missing keywords',
+        title: `Add remaining target keywords (${uncoveredMissing.join(', ')})`,
+        detail:
+          'Include these remaining missing terms in your skills section if they reflect your real experience so ATS filters detect full alignment.',
+        suggestedText: `Additional Skills & Tools: ${uncoveredMissing.join(', ')}`,
+        keywordsCovered: uncoveredMissing,
+      });
+    }
 
     const sanitizedStrengths = Array.isArray(parsed.strengths)
       ? parsed.strengths

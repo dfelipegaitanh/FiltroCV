@@ -3,13 +3,30 @@ import { EvaluationResult } from './keywordMatcher';
 
 export type SuggestionPriority = 'alta' | 'media' | 'positiva';
 
+export type ResumeSection =
+  | 'Professional Summary'
+  | 'Work Experience'
+  | 'Technical Skills'
+  | 'Projects & Certifications'
+  | 'Education & Contact';
+
+export const RESUME_SECTION_ORDER: ResumeSection[] = [
+  'Professional Summary',
+  'Work Experience',
+  'Technical Skills',
+  'Projects & Certifications',
+  'Education & Contact',
+];
+
 export interface ResumeSuggestion {
   id: string;
+  section: ResumeSection;
   priority: SuggestionPriority;
   category: string;
   title: string;
   detail: string;
-  example?: string;
+  suggestedText?: string;
+  keywordsCovered: string[];
 }
 
 export interface CvVariableCheck {
@@ -17,6 +34,25 @@ export interface CvVariableCheck {
   label: string;
   status: 'bien' | 'mejorable' | 'faltante';
   detail: string;
+}
+
+export function normalizeResumeSection(raw: unknown): ResumeSection {
+  if (typeof raw !== 'string') return 'Work Experience';
+  const lower = raw.trim().toLowerCase();
+
+  if (lower.includes('summary') || lower.includes('profile') || lower.includes('objective')) {
+    return 'Professional Summary';
+  }
+  if (lower.includes('skill') || lower.includes('tech') || lower.includes('tool')) {
+    return 'Technical Skills';
+  }
+  if (lower.includes('project') || lower.includes('certif')) {
+    return 'Projects & Certifications';
+  }
+  if (lower.includes('education') || lower.includes('contact') || lower.includes('header')) {
+    return 'Education & Contact';
+  }
+  return 'Work Experience';
 }
 
 function normalizeText(text: string): string {
@@ -69,7 +105,6 @@ export function evaluateCvVariables(resumeText: string): CvVariableCheck[] {
   const normalized = normalizeText(resumeText);
   const words = countWords(resumeText);
 
-  // 1. Structure
   const sectionsFound = [
     /(summary|profile|about|objective|perfil|resumen)/i.test(normalized),
     /(experience|employment|work history|projects|experiencia)/i.test(normalized),
@@ -87,7 +122,6 @@ export function evaluateCvVariables(resumeText: string): CvVariableCheck[] {
         : `${sectionsFound} of 4 key sections`,
   };
 
-  // 2. Impact & Metrics
   const metricCount = (
     resumeText.match(
       /(\b\d+\s?%|\+\s?\d+|\$\s?\d+[\d.,]*|\b\d+\s?(years|months|projects|clients|users|engineers|developers|teams|million|k\b|x\b))/gi
@@ -106,7 +140,6 @@ export function evaluateCvVariables(resumeText: string): CvVariableCheck[] {
           : 'No quantified results',
   };
 
-  // 3. Writing & Action Verbs
   const passiveCount = PASSIVE_PHRASES.filter((p) => normalized.includes(p)).length;
   const actionCount = STRONG_ACTION_VERBS.filter((verb) =>
     new RegExp(`(^|[^a-z])${verb}([^a-z]|$)`, 'i').test(normalized)
@@ -115,10 +148,7 @@ export function evaluateCvVariables(resumeText: string): CvVariableCheck[] {
   const writingCheck: CvVariableCheck = {
     id: 'redaccion',
     label: 'Writing',
-    status:
-      passiveCount === 0 && actionCount >= 2
-        ? 'bien'
-        : 'mejorable',
+    status: passiveCount === 0 && actionCount >= 2 ? 'bien' : 'mejorable',
     detail:
       passiveCount > 0
         ? 'Contains passive phrases'
@@ -127,7 +157,6 @@ export function evaluateCvVariables(resumeText: string): CvVariableCheck[] {
           : 'Needs stronger action verbs',
   };
 
-  // 4. Contact & Length
   const hasEmail = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(resumeText);
   const goodLength = words >= 150 && words <= 900;
 
@@ -155,41 +184,61 @@ export function generateResumeSuggestions(
   const normalized = normalizeText(resumeText);
   const words = countWords(resumeText);
 
-  // 1. Missing keywords guidance
   const missing = evaluation.keywords.filter((k) => !k.found).map((k) => k.keyword);
+
+  // 1. Technical Skills section for missing keywords
   if (missing.length > 0) {
-    const sampleMissing = missing.slice(0, 3).join(', ');
-    const moreCount = missing.length > 3 ? ` and ${missing.length - 3} more` : '';
     suggestions.push({
-      id: 'missing-keywords',
+      id: 'fallback-skills-missing',
+      section: 'Technical Skills',
       priority: 'alta',
-      category: 'Keywords',
+      category: 'Missing keywords',
       title:
         missing.length === 1
-          ? `Include the missing keyword: "${missing[0]}"`
-          : `Add the ${missing.length} missing keywords`,
-      detail: `Your resume does not mention ${sampleMissing}${moreCount}. If you have real experience with these requirements, include them both in your Skills section and inside concrete achievements.`,
-      example: `Example: "Built and deployed workflows using ${missing[0]}, cutting release turnaround time by 25%."`,
+          ? `Add "${missing[0]}" to your Technical Skills list`
+          : `Add the ${missing.length} missing keywords to Technical Skills`,
+      detail:
+        'Listing these target requirements explicitly in your skills section ensures ATS parsers immediately detect your fit.',
+      suggestedText: `Core Skills & Tools: ${missing.join(', ')}`,
+      keywordsCovered: missing,
+    });
+
+    // 2. Work Experience contextual bullet for top missing keywords
+    const experienceTargets = missing.slice(0, 3);
+    suggestions.push({
+      id: 'fallback-experience-missing',
+      section: 'Work Experience',
+      priority: 'alta',
+      category: 'Experience proof',
+      title: `Demonstrate ${experienceTargets.join(', ')} inside a concrete achievement`,
+      detail:
+        'Pairing missing keywords with a real deliverable and measurable outcome proves hands-on experience beyond a skills list.',
+      suggestedText: `• Implemented and maintained production workflows using ${experienceTargets.join(', ')}, improving delivery reliability and cutting turnaround time by 25%.`,
+      keywordsCovered: experienceTargets,
     });
   }
 
-  // 2. Single-mention keywords that could be reinforced
-  const singleMention = evaluation.keywords.filter((k) => k.found && k.count === 1);
-  if (singleMention.length >= 2 && evaluation.matchedCount >= 2) {
-    const sampleTerms = singleMention
+  // 3. Professional Summary check
+  if (!/(summary|profile|about|objective|perfil|resumen)/i.test(normalized)) {
+    const topTerms = (missing.length > 0 ? missing : evaluation.keywords.map((k) => k.keyword))
       .slice(0, 3)
-      .map((k) => k.keyword)
       .join(', ');
     suggestions.push({
-      id: 'reinforce-keywords',
+      id: 'fallback-summary',
+      section: 'Professional Summary',
       priority: 'media',
-      category: 'Relevance',
-      title: 'Reinforce keywords mentioned only once',
-      detail: `Terms like ${sampleTerms} appear just once. Referencing them inside a concrete project or role outcome proves hands-on experience beyond a skills list.`,
+      category: 'Structure',
+      title: 'Add a focused 2-sentence Professional Summary at the top',
+      detail:
+        'A sharp summary aligns your experience with the target role in the first 5 seconds of recruiter review.',
+      suggestedText: topTerms
+        ? `Results-driven specialist with proven experience delivering high-impact initiatives across ${topTerms}, focused on measurable quality and cross-functional execution.`
+        : 'Results-driven professional with proven experience delivering scalable projects, optimizing workflows, and partnering with cross-functional teams.',
+      keywordsCovered: missing.slice(0, 3),
     });
   }
 
-  // 3. Quantifiable metrics / impact check
+  // 4. Quantifiable metrics / impact check
   const metricMatches =
     resumeText.match(
       /(\b\d+\s?%|\+\s?\d+|\$\s?\d+[\d.,]*|\b\d+\s?(years|months|projects|clients|users|engineers|developers|teams|million|k\b|x\b))/gi
@@ -197,153 +246,70 @@ export function generateResumeSuggestions(
 
   if (metricMatches.length < 2) {
     suggestions.push({
-      id: 'quantify-impact',
+      id: 'fallback-metrics',
+      section: 'Work Experience',
       priority: 'alta',
       category: 'Impact & metrics',
-      title: 'Add measurable achievements with numbers or percentages',
+      title: 'Quantify your achievements with concrete numbers or percentages',
       detail:
-        metricMatches.length === 0
-          ? 'No measurable impact metrics were detected. Recruiters prioritize concrete outcomes over generic task lists.'
-          : 'Only one metric was detected. Add more quantitative proof such as efficiency gains, revenue impact, team size, or scale handled.',
-      example:
-        'Example: Instead of "Improved system performance", write "Optimized core queries, reducing average response time by 35%".',
+        'Replace task descriptions with measurable outcomes (speedups, cost/time savings, adoption metrics, or team scope).',
+      suggestedText:
+        '• Optimized core delivery pipeline, reducing processing time by 35% and supporting 10,000+ monthly active users.',
+      keywordsCovered: [],
     });
   }
 
-  // 4. Passive phrasing vs. strong action verbs
+  // 5. Passive phrasing check
   const foundPassive = PASSIVE_PHRASES.filter((phrase) => normalized.includes(phrase));
-  const foundActionVerbs = STRONG_ACTION_VERBS.filter((verb) =>
-    new RegExp(`(^|[^a-z])${verb}([^a-z]|$)`, 'i').test(normalized)
-  );
-
   if (foundPassive.length > 0) {
-    const cited = foundPassive
-      .slice(0, 2)
-      .map((p) => `"${p}"`)
-      .join(' and ');
     suggestions.push({
-      id: 'active-verbs',
+      id: 'fallback-passive',
+      section: 'Work Experience',
       priority: 'media',
       category: 'Writing',
-      title: 'Replace passive phrasing with direct action verbs',
-      detail: `Generic phrases like ${cited} were found. Starting bullets with strong verbs (Led, Built, Optimized, Delivered) makes your ownership immediately clear.`,
-    });
-  } else if (foundActionVerbs.length < 2 && words >= 60) {
-    suggestions.push({
-      id: 'add-action-verbs',
-      priority: 'media',
-      category: 'Writing',
-      title: 'Lead experience bullets with strong action verbs',
+      title: `Replace passive phrases (${foundPassive.slice(0, 2).map((p) => `"${p}"`).join(', ')}) with action verbs`,
       detail:
-        'Start each accomplishment with direct impact verbs such as "Developed", "Led", "Reduced", "Automated", or "Launched" to improve scannability.',
+        'Start bullets with direct ownership verbs (Led, Built, Delivered, Automated, Reduced) instead of passive task phrasing.',
+      suggestedText:
+        '• Led end-to-end delivery of key quarterly milestones, coordinating across engineering and product teams to ship ahead of schedule.',
+      keywordsCovered: [],
     });
   }
 
-  // 5. Essential sections check
-  const missingSections: string[] = [];
-  if (!/(summary|profile|about|objective|perfil|resumen)/i.test(normalized)) {
-    missingSections.push('Professional Summary');
-  }
-  if (!/(experience|employment|work history|projects|experiencia)/i.test(normalized)) {
-    missingSections.push('Work Experience');
-  }
-  if (!/(education|university|degree|certifications|educacion|formacion)/i.test(normalized)) {
-    missingSections.push('Education or Certifications');
-  }
-  if (!/(skills|technologies|tools|competencies|habilidades)/i.test(normalized)) {
-    missingSections.push('Technical Skills');
-  }
-
-  if (missingSections.length > 0) {
-    suggestions.push({
-      id: 'missing-sections',
-      priority: missingSections.includes('Work Experience') ? 'alta' : 'media',
-      category: 'Structure',
-      title: `Add clear headings for: ${missingSections.join(', ')}`,
-      detail:
-        'Standard section headings help both automated ATS parsers and hiring managers locate your background in seconds.',
-    });
-  }
-
-  // 6. Contact details check
+  // 6. Contact & Education check
   const hasEmail = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(resumeText);
   const hasLinkedInOrPortfolio = /(linkedin\.com|github\.com|behance\.net|portfolio|https?:\/\/)/i.test(
     resumeText
   );
   if (!hasEmail || !hasLinkedInOrPortfolio) {
-    const missingContact = [
-      !hasEmail ? 'an email address' : null,
-      !hasLinkedInOrPortfolio ? 'a LinkedIn or portfolio link' : null,
-    ]
-      .filter(Boolean)
-      .join(' and ');
-
     suggestions.push({
-      id: 'contact-info',
+      id: 'fallback-contact',
+      section: 'Education & Contact',
       priority: !hasEmail ? 'alta' : 'media',
       category: 'Contact',
-      title: `Include ${missingContact}`,
+      title: 'Complete your top contact header with email and profile links',
       detail:
-        'Make sure up-to-date contact information sits clearly at the top of your resume so recruiters can reach you effortlessly.',
+        'Include an active email address and LinkedIn or portfolio link at the top of your resume for frictionless outreach.',
+      suggestedText: 'your.name@email.com · linkedin.com/in/yourprofile · City, Country',
+      keywordsCovered: [],
     });
   }
 
-  // 7. Length and readability check
+  // 7. Length check
   if (words < 140) {
     suggestions.push({
-      id: 'too-short',
+      id: 'fallback-length',
+      section: 'Projects & Certifications',
       priority: 'alta',
-      category: 'Length',
-      title: `Content is very brief (${words} words)`,
+      category: 'Depth',
+      title: `Expand brief content (${words} words) with relevant projects or certifications`,
       detail:
-        'A very short resume often leaves out valuable context. Expand on your core responsibilities, tools used, and measurable results (aim for 250–650 words).',
-    });
-  } else if (words > 900) {
-    suggestions.push({
-      id: 'too-long',
-      priority: 'media',
-      category: 'Length',
-      title: `Content is lengthy (${words} words)`,
-      detail:
-        'Trim older roles and keep 3 to 5 focused bullet points per recent position. Keeping your resume to 1–2 pages improves readability.',
-    });
-  }
-
-  // Check for dense walls of text
-  const lines = resumeText
-    .split(/\n+/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const hasLongParagraph = lines.some((line) => line.length > 360);
-  if (hasLongParagraph) {
-    suggestions.push({
-      id: 'readability-bullets',
-      priority: 'media',
-      category: 'Readability',
-      title: 'Break long paragraphs into concise bullet points',
-      detail:
-        'Dense blocks of text were detected. Converting them into 1–2 line bullets makes scanning easier and highlights your key skills.',
-    });
-  }
-
-  // Positive reinforcement when strong
-  if (missing.length === 0 && evaluation.totalKeywords > 0) {
-    suggestions.push({
-      id: 'all-keywords-present',
-      priority: 'positiva',
-      category: 'Keywords',
-      title: 'Complete keyword coverage',
-      detail:
-        'Your resume includes 100% of the evaluated keywords. Make sure the highest-priority skills appear near the top third of the document.',
-    });
-  } else if (metricMatches.length >= 2 && foundActionVerbs.length >= 2 && suggestions.length <= 2) {
-    suggestions.push({
-      id: 'strong-impact',
-      priority: 'positiva',
-      category: 'Writing & impact',
-      title: 'Strong use of action verbs and measurable results',
-      detail:
-        'Your writing combines concrete numbers with direct action verbs, communicating clear ownership and professional impact.',
+        'Aim for 250–650 words by adding 1–2 relevant projects or certifications that reinforce your target skills.',
+      suggestedText:
+        missing.length > 0
+          ? `Selected Project — Built an end-to-end solution incorporating ${missing.slice(0, 2).join(' and ')}, documented with automated tests and measurable outcomes.`
+          : undefined,
+      keywordsCovered: missing.slice(0, 2),
     });
   }
 
