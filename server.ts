@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -12,6 +13,58 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const FAST_TEXT_MODEL = 'gemini-3.1-flash-lite';
 const URL_CONTEXT_MODEL = 'gemini-4-hydrogen';
+
+class ResponseCache<T> {
+  private readonly store = new Map<string, { value: T; expiresAt: number }>();
+  private readonly maxEntries: number;
+  private readonly ttlMs: number;
+
+  constructor(maxEntries = 100, ttlMs = 2 * 60 * 60 * 1000) {
+    this.maxEntries = maxEntries;
+    this.ttlMs = ttlMs;
+  }
+
+  get(key: string): T | null {
+    const entry = this.store.get(key);
+    if (!entry) return null;
+    if (Date.now() > entry.expiresAt) {
+      this.store.delete(key);
+      return null;
+    }
+    // Refresh recency for LRU behavior
+    this.store.delete(key);
+    this.store.set(key, entry);
+    return entry.value;
+  }
+
+  set(key: string, value: T): void {
+    if (this.store.has(key)) {
+      this.store.delete(key);
+    } else if (this.store.size >= this.maxEntries) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.store.delete(oldestKey);
+      }
+    }
+    this.store.set(key, { value, expiresAt: Date.now() + this.ttlMs });
+  }
+}
+
+function makeCacheKey(namespace: string, payload: unknown): string {
+  const hash = crypto
+    .createHash('sha256')
+    .update(JSON.stringify(payload))
+    .digest('hex');
+  return `${namespace}:${hash}`;
+}
+
+function normalizeForCache(text: string): string {
+  return text.trim().replace(/\s+/g, ' ');
+}
+
+const jobExtractCache = new ResponseCache<Record<string, unknown>>(120);
+const cvAnalysisCache = new ResponseCache<Record<string, unknown>>(120);
+const improvedCvCache = new ResponseCache<Record<string, unknown>>(80);
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -76,13 +129,15 @@ function extractGeminiErrorInfo(err: unknown): GeminiErrorInfo {
 
 function isRetryableError(err: unknown): boolean {
   if (err instanceof HttpError) {
-    return err.status >= 500 || err.status === 429;
+    return err.status >= 500;
   }
   const { httpStatus, apiStatus } = extractGeminiErrorInfo(err);
-  if (httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 429) {
+  // Never spam retries on 429 or permanent 4xx errors; 429 burns per-minute quota faster.
+  if (httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500) {
     return false;
   }
   if (
+    apiStatus === 'RESOURCE_EXHAUSTED' ||
     apiStatus === 'INVALID_ARGUMENT' ||
     apiStatus === 'PERMISSION_DENIED' ||
     apiStatus === 'UNAUTHENTICATED' ||
@@ -105,7 +160,7 @@ function isModelFallbackEligible(err: unknown): boolean {
   );
 }
 
-async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+async function withRetry<T>(fn: () => Promise<T>, maxRetries = 1): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
@@ -116,7 +171,7 @@ async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
         throw err;
       }
       if (attempt < maxRetries) {
-        const baseDelay = 700 * Math.pow(2, attempt);
+        const baseDelay = 900 * Math.pow(2, attempt);
         const jitter = Math.floor(Math.random() * 250);
         await new Promise((resolve) => setTimeout(resolve, baseDelay + jitter));
       }
@@ -130,12 +185,13 @@ async function withModelFallback<T>(
   fallbackFn: () => Promise<T>
 ): Promise<T> {
   try {
-    return await withRetry(primaryFn, 2);
+    return await withRetry(primaryFn, 1);
   } catch (primaryErr) {
     if (!isModelFallbackEligible(primaryErr)) {
       throw primaryErr;
     }
-    return await withRetry(fallbackFn, 1);
+    // Single attempt on the alternate model bucket without retry storms
+    return await fallbackFn();
   }
 }
 
@@ -454,13 +510,18 @@ app.post('/api/extract-job-keywords', async (req, res) => {
       throw new HttpError(400, 'Invalid job source mode. Use "url" or "text".');
     }
 
-    const ai = getGeminiClient();
-
     if (mode === 'url') {
       if (typeof body.url !== 'string') {
         throw new HttpError(400, 'Please provide a job posting URL.');
       }
       const safeUrl = validatePublicHttpUrl(body.url);
+      const cacheKey = makeCacheKey('job-url', { url: safeUrl });
+      const cached = jobExtractCache.get(cacheKey);
+      if (cached) {
+        return res.json(cached);
+      }
+
+      const ai = getGeminiClient();
 
       const urlPrompt = `Analyze the job posting at this URL: ${safeUrl}
 
@@ -516,13 +577,15 @@ Rules:
         );
       }
 
-      return res.json({
+      const payload = {
         jobTitle: typeof parsed.jobTitle === 'string' ? parsed.jobTitle.trim() : '',
         company: typeof parsed.company === 'string' ? parsed.company.trim() : '',
         summary: typeof parsed.summary === 'string' ? parsed.summary.trim() : '',
         keywords,
         sourceUrl: safeUrl,
-      });
+      };
+      jobExtractCache.set(cacheKey, payload);
+      return res.json(payload);
     }
 
     // mode === 'text'
@@ -534,6 +597,13 @@ Rules:
     }
 
     const trimmedJobText = body.jobText.trim().slice(0, 25000);
+    const cacheKey = makeCacheKey('job-text', { text: normalizeForCache(trimmedJobText) });
+    const cached = jobExtractCache.get(cacheKey);
+    if (cached) {
+      return res.json(cached);
+    }
+
+    const ai = getGeminiClient();
 
     const jobTextPrompt = `Extract the role title, company (if mentioned), a brief summary in English, and the most important keywords from this job posting to match against a candidate's resume.
 
@@ -596,12 +666,14 @@ ${trimmedJobText}`;
       );
     }
 
-    return res.json({
+    const payload = {
       jobTitle: typeof parsed.jobTitle === 'string' ? parsed.jobTitle.trim() : '',
       company: typeof parsed.company === 'string' ? parsed.company.trim() : '',
       summary: typeof parsed.summary === 'string' ? parsed.summary.trim() : '',
       keywords,
-    });
+    };
+    jobExtractCache.set(cacheKey, payload);
+    return res.json(payload);
   } catch (err) {
     const httpErr = mapGeminiError(err);
     return res.status(httpErr.status).json({ error: httpErr.message });
@@ -630,6 +702,21 @@ app.post('/api/analyze-cv', async (req, res) => {
     const jobTitle = typeof jobContext?.jobTitle === 'string' ? jobContext.jobTitle.trim() : '';
     const company = typeof jobContext?.company === 'string' ? jobContext.company.trim() : '';
     const jobSummary = typeof jobContext?.summary === 'string' ? jobContext.summary.trim() : '';
+
+    const analysisCacheKey = makeCacheKey('analyze-cv', {
+      resumeText: normalizeForCache(resumeText.slice(0, 25000)),
+      matchedKeywords: [...matchedKeywords].sort(),
+      missingKeywords: [...missingKeywords].sort(),
+      score,
+      threshold,
+      jobTitle,
+      company,
+      jobSummary,
+    });
+    const cachedAnalysis = cvAnalysisCache.get(analysisCacheKey);
+    if (cachedAnalysis) {
+      return res.json(cachedAnalysis);
+    }
 
     const ai = getGeminiClient();
 
@@ -829,7 +916,7 @@ Output instructions in natural, crisp English:
           .map((s) => s.trim())
       : [];
 
-    return res.json({
+    const analysisPayload = {
       cvQuality: validQuality,
       cvQualityLabel:
         typeof parsed.cvQualityLabel === 'string' && parsed.cvQualityLabel.trim()
@@ -839,7 +926,9 @@ Output instructions in natural, crisp English:
         typeof parsed.overallSummary === 'string' ? parsed.overallSummary.trim() : '',
       strengths: sanitizedStrengths,
       suggestions: sanitizedSuggestions,
-    });
+    };
+    cvAnalysisCache.set(analysisCacheKey, analysisPayload);
+    return res.json(analysisPayload);
   } catch (err) {
     const httpErr = mapGeminiError(err);
     return res.status(httpErr.status).json({ error: httpErr.message });
@@ -884,6 +973,24 @@ app.post('/api/generate-improved-cv', async (req, res) => {
     const jobTitle = typeof jobContext?.jobTitle === 'string' ? jobContext.jobTitle.trim() : '';
     const company = typeof jobContext?.company === 'string' ? jobContext.company.trim() : '';
     const jobSummary = typeof jobContext?.summary === 'string' ? jobContext.summary.trim() : '';
+    const forceRefresh = body.forceRefresh === true;
+
+    const improvedCacheKey = makeCacheKey('improved-cv', {
+      resumeText: normalizeForCache(resumeText.slice(0, 25000)),
+      targetKeywords: [...targetKeywords].sort(),
+      missingKeywords: [...missingKeywords].sort(),
+      suggestions: normalizedSuggestions.map((s) => `${s.section}|${s.title}|${s.suggestedText}`),
+      jobTitle,
+      company,
+      jobSummary,
+    });
+
+    if (!forceRefresh) {
+      const cachedImproved = improvedCvCache.get(improvedCacheKey);
+      if (cachedImproved) {
+        return res.json(cachedImproved);
+      }
+    }
 
     const ai = getGeminiClient();
 
@@ -1003,11 +1110,13 @@ Return JSON matching the schema:
     const preservedStyleNotes =
       typeof parsed.preservedStyleNotes === 'string' ? parsed.preservedStyleNotes.trim() : '';
 
-    return res.json({
+    const improvedPayload = {
       improvedResumeText,
       appliedChanges,
       preservedStyleNotes,
-    });
+    };
+    improvedCvCache.set(improvedCacheKey, improvedPayload);
+    return res.json(improvedPayload);
   } catch (err) {
     const httpErr = mapGeminiError(err);
     return res.status(httpErr.status).json({ error: httpErr.message });

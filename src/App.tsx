@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Loader2, RotateCcw } from 'lucide-react';
 import {
   createSampleResume,
@@ -27,20 +27,56 @@ import { ResumeInputMode, ResumeUpload } from './components/ResumeUpload';
 import { JobSourceMode, KeywordInput } from './components/KeywordInput';
 import { EvaluationReport } from './components/EvaluationReport';
 
+const DRAFT_STORAGE_KEY = 'filtrocv_draft_inputs_v1';
+
+interface SavedDraftInputs {
+  inputMode?: ResumeInputMode;
+  pastedText?: string;
+  jobSourceMode?: JobSourceMode;
+  jobUrl?: string;
+  jobOfferText?: string;
+}
+
+function loadSavedDraft(): SavedDraftInputs {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as SavedDraftInputs;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export default function App() {
+  const initialDraft = useMemo(() => loadSavedDraft(), []);
+
   // Step 1: Resume state
-  const [inputMode, setInputMode] = useState<ResumeInputMode>('file');
+  const [inputMode, setInputMode] = useState<ResumeInputMode>(
+    initialDraft.inputMode === 'text' ? 'text' : 'file'
+  );
   const [resume, setResume] = useState<ParsedResume | null>(null);
-  const [pastedText, setPastedText] = useState('');
+  const [pastedText, setPastedText] = useState(
+    typeof initialDraft.pastedText === 'string' ? initialDraft.pastedText : ''
+  );
   const [isParsing, setIsParsing] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
 
   // Step 2: Job / Keywords state
-  const [jobSourceMode, setJobSourceMode] = useState<JobSourceMode>('manual');
+  const [jobSourceMode, setJobSourceMode] = useState<JobSourceMode>(
+    initialDraft.jobSourceMode === 'text' || initialDraft.jobSourceMode === 'url'
+      ? initialDraft.jobSourceMode
+      : 'manual'
+  );
   const [keywords, setKeywords] = useState<string[]>([]);
   const [keywordDraft, setKeywordDraft] = useState('');
-  const [jobUrl, setJobUrl] = useState('');
-  const [jobOfferText, setJobOfferText] = useState('');
+  const [jobUrl, setJobUrl] = useState(
+    typeof initialDraft.jobUrl === 'string' ? initialDraft.jobUrl : ''
+  );
+  const [jobOfferText, setJobOfferText] = useState(
+    typeof initialDraft.jobOfferText === 'string' ? initialDraft.jobOfferText : ''
+  );
   const [jobContext, setJobContext] = useState<ExtractedJobContext | null>(null);
   const [lastExtractedSource, setLastExtractedSource] = useState<string | null>(null);
   const [isExtracting, setIsExtracting] = useState(false);
@@ -63,6 +99,22 @@ export default function App() {
 
   const analysisSeqRef = useRef(0);
   const improvedCvSeqRef = useRef(0);
+
+  // Persist pasted resume text and job offer inputs across reloads
+  useEffect(() => {
+    try {
+      const payload: SavedDraftInputs = {
+        inputMode,
+        pastedText: pastedText.slice(0, 30000),
+        jobSourceMode,
+        jobUrl: jobUrl.slice(0, 2048),
+        jobOfferText: jobOfferText.slice(0, 30000),
+      };
+      window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota or private-mode restrictions
+    }
+  }, [inputMode, pastedText, jobSourceMode, jobUrl, jobOfferText]);
 
   const activeResumeText = inputMode === 'file' ? (resume?.text ?? '') : pastedText.trim();
   const activeResumeLabel =
@@ -187,7 +239,7 @@ export default function App() {
     }
   };
 
-  const handleGenerateImprovedCv = async () => {
+  const handleGenerateImprovedCv = async (options?: { forceRefresh?: boolean }) => {
     if (!result || !evaluatedSnapshot) return;
     const seq = ++improvedCvSeqRef.current;
     setIsGeneratingImprovedCv(true);
@@ -211,6 +263,7 @@ export default function App() {
               summary: jobContext.summary,
             }
           : null,
+        forceRefresh: options?.forceRefresh,
       });
 
       if (seq === improvedCvSeqRef.current) {
@@ -363,6 +416,11 @@ export default function App() {
     setIsAnalyzingDeep(false);
     clearImprovedCvState();
     setHasPendingChanges(false);
+    try {
+      window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -652,8 +710,8 @@ export default function App() {
               improvedCv={improvedCv}
               isGeneratingImprovedCv={isGeneratingImprovedCv}
               improvedCvError={improvedCvError}
-              onGenerateImprovedCv={() => {
-                void handleGenerateImprovedCv();
+              onGenerateImprovedCv={(options) => {
+                void handleGenerateImprovedCv(options);
               }}
               resumeText={evaluatedSnapshot?.text ?? null}
               resumeFileName={evaluatedSnapshot?.label ?? null}
