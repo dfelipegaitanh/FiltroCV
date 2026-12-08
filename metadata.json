@@ -1,0 +1,6 @@
+{
+  "name": "FiltroCV",
+  "description": "Evaluador sencillo de hojas de vida en PDF o Word mediante palabras clave y porcentaje de coincidencia.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

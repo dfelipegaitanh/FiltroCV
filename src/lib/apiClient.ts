@@ -1,0 +1,112 @@
+import { ResumeSuggestion } from './resumeAdvisor';
+
+export interface ExtractedJobContext {
+  jobTitle: string;
+  company: string;
+  summary: string;
+  keywords: string[];
+  sourceUrl?: string;
+}
+
+export interface CvDeepAnalysis {
+  cvQuality: 'bien' | 'regular' | 'mal';
+  cvQualityLabel: string;
+  overallSummary: string;
+  strengths: string[];
+  suggestions: ResumeSuggestion[];
+}
+
+async function postJson<T>(endpoint: string, payload: unknown): Promise<T> {
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const rawText = await response.text();
+  let data: ({ error?: string } & Partial<T>) | null = null;
+
+  if (rawText.trim()) {
+    try {
+      const parsed = JSON.parse(rawText) as unknown;
+      if (parsed && typeof parsed === 'object') {
+        data = parsed as { error?: string } & Partial<T>;
+      }
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      data?.error || 'Could not complete the request on the server. Please try again.'
+    );
+  }
+
+  if (!data) {
+    const looksLikeWarmupHtml = /<!doctype html|<html/i.test(rawText);
+    throw new Error(
+      looksLikeWarmupHtml
+        ? 'The server was temporarily restarting. Please try again now.'
+        : 'The server returned an unexpected response. Please try again.'
+    );
+  }
+
+  return data as T;
+}
+
+export async function extractJobKeywords(
+  params: { mode: 'url'; url: string } | { mode: 'text'; jobText: string }
+): Promise<ExtractedJobContext> {
+  const raw = await postJson<Partial<ExtractedJobContext>>('/api/extract-job-keywords', params);
+  const keywords = Array.isArray(raw.keywords)
+    ? raw.keywords.filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
+    : [];
+
+  if (keywords.length === 0) {
+    throw new Error('No keywords could be extracted from that job posting. Please try again.');
+  }
+
+  return {
+    jobTitle: typeof raw.jobTitle === 'string' ? raw.jobTitle : '',
+    company: typeof raw.company === 'string' ? raw.company : '',
+    summary: typeof raw.summary === 'string' ? raw.summary : '',
+    keywords,
+    sourceUrl: typeof raw.sourceUrl === 'string' ? raw.sourceUrl : undefined,
+  };
+}
+
+export async function analyzeResumeContent(params: {
+  resumeText: string;
+  matchedKeywords: string[];
+  missingKeywords: string[];
+  score: number;
+  threshold: number;
+  jobContext?: {
+    jobTitle?: string;
+    company?: string;
+    summary?: string;
+  } | null;
+}): Promise<CvDeepAnalysis> {
+  const raw = await postJson<Partial<CvDeepAnalysis>>('/api/analyze-cv', params);
+  const cvQuality =
+    raw.cvQuality === 'bien' || raw.cvQuality === 'regular' || raw.cvQuality === 'mal'
+      ? raw.cvQuality
+      : 'regular';
+
+  return {
+    cvQuality,
+    cvQualityLabel:
+      typeof raw.cvQualityLabel === 'string' && raw.cvQualityLabel.trim()
+        ? raw.cvQualityLabel
+        : 'Resume diagnosis',
+    overallSummary: typeof raw.overallSummary === 'string' ? raw.overallSummary : '',
+    strengths: Array.isArray(raw.strengths)
+      ? raw.strengths.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      : [],
+    suggestions: Array.isArray(raw.suggestions) ? raw.suggestions : [],
+  };
+}
