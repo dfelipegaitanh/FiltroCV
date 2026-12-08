@@ -34,6 +34,7 @@ interface EvaluationReportProps {
   deepAnalysis: CvDeepAnalysis | null;
   isAnalyzingDeep: boolean;
   deepAnalysisError: string | null;
+  onRetryDeepAnalysis?: () => void;
   resumeText: string | null;
   resumeFileName: string | null;
   hasPendingChanges: boolean;
@@ -93,6 +94,7 @@ export function EvaluationReport({
   deepAnalysis,
   isAnalyzingDeep,
   deepAnalysisError,
+  onRetryDeepAnalysis,
   resumeText,
   resumeFileName,
   hasPendingChanges,
@@ -477,14 +479,26 @@ export function EvaluationReport({
           </div>
         ) : deepAnalysisError ? (
           <div
-            className="flex items-start gap-2.5 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800 mb-4"
+            className="flex items-start justify-between gap-3 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800 mb-4"
             role="alert"
           >
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-            <span>
-              {deepAnalysisError} In the meantime, you can review the core resume checks and
-              section-by-section edits below.
-            </span>
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                {deepAnalysisError} In the meantime, you can review the core resume checks and
+                section-by-section edits below.
+              </span>
+            </div>
+            {onRetryDeepAnalysis && (
+              <button
+                type="button"
+                onClick={onRetryDeepAnalysis}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-amber-900 bg-white border border-amber-300 hover:bg-amber-100/60 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+              >
+                <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                <span>Retry</span>
+              </button>
+            )}
           </div>
         ) : deepAnalysis ? (
           <div className="space-y-3">

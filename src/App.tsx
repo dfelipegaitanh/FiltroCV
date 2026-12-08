@@ -582,6 +582,11 @@ export default function App() {
               deepAnalysis={deepAnalysis}
               isAnalyzingDeep={isAnalyzingDeep}
               deepAnalysisError={deepAnalysisError}
+              onRetryDeepAnalysis={() => {
+                if (result && evaluatedSnapshot) {
+                  void runDeepAnalysis(evaluatedSnapshot.text, result, jobContext);
+                }
+              }}
               resumeText={evaluatedSnapshot?.text ?? null}
               resumeFileName={evaluatedSnapshot?.label ?? null}
               hasPendingChanges={hasPendingChanges}

@@ -39,6 +39,72 @@ class HttpError extends Error {
   }
 }
 
+interface GeminiErrorInfo {
+  httpStatus?: number;
+  apiStatus?: string;
+  detailMessage: string;
+}
+
+function extractGeminiErrorInfo(err: unknown): GeminiErrorInfo {
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  let httpStatus =
+    typeof err === 'object' && err !== null && 'status' in err && typeof err.status === 'number'
+      ? err.status
+      : undefined;
+  let apiStatus: string | undefined;
+  let detailMessage = rawMessage;
+
+  // @google/genai ApiError often embeds a JSON payload in err.message
+  const jsonStart = rawMessage.indexOf('{');
+  if (jsonStart !== -1) {
+    try {
+      const parsed = JSON.parse(rawMessage.slice(jsonStart)) as {
+        error?: { code?: number; status?: string; message?: string };
+      };
+      if (parsed?.error) {
+        if (typeof parsed.error.code === 'number') httpStatus = parsed.error.code;
+        if (typeof parsed.error.status === 'string') apiStatus = parsed.error.status;
+        if (typeof parsed.error.message === 'string') detailMessage = parsed.error.message;
+      }
+    } catch {
+      // Keep raw message
+    }
+  }
+
+  return { httpStatus, apiStatus, detailMessage };
+}
+
+function isRetryableError(err: unknown): boolean {
+  if (err instanceof HttpError) {
+    return err.status >= 500 || err.status === 429;
+  }
+  const { httpStatus, apiStatus } = extractGeminiErrorInfo(err);
+  if (httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 429) {
+    return false;
+  }
+  if (
+    apiStatus === 'INVALID_ARGUMENT' ||
+    apiStatus === 'PERMISSION_DENIED' ||
+    apiStatus === 'UNAUTHENTICATED' ||
+    apiStatus === 'NOT_FOUND'
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isModelFallbackEligible(err: unknown): boolean {
+  const { httpStatus, apiStatus } = extractGeminiErrorInfo(err);
+  return (
+    httpStatus === 503 ||
+    httpStatus === 429 ||
+    httpStatus === 500 ||
+    apiStatus === 'UNAVAILABLE' ||
+    apiStatus === 'RESOURCE_EXHAUSTED' ||
+    apiStatus === 'INTERNAL'
+  );
+}
+
 async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -46,16 +112,31 @@ async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
       return await fn();
     } catch (err) {
       lastError = err;
-      if (err instanceof HttpError && err.status >= 400 && err.status < 500) {
+      if (!isRetryableError(err)) {
         throw err;
       }
       if (attempt < maxRetries) {
-        const delayMs = 400 * Math.pow(2, attempt);
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        const baseDelay = 700 * Math.pow(2, attempt);
+        const jitter = Math.floor(Math.random() * 250);
+        await new Promise((resolve) => setTimeout(resolve, baseDelay + jitter));
       }
     }
   }
   throw lastError;
+}
+
+async function withModelFallback<T>(
+  primaryFn: () => Promise<T>,
+  fallbackFn: () => Promise<T>
+): Promise<T> {
+  try {
+    return await withRetry(primaryFn, 2);
+  } catch (primaryErr) {
+    if (!isModelFallbackEligible(primaryErr)) {
+      throw primaryErr;
+    }
+    return await withRetry(fallbackFn, 1);
+  }
 }
 
 function isPrivateOrBlockedHost(hostname: string): boolean {
@@ -204,18 +285,21 @@ function mapGeminiError(err: unknown): HttpError {
     return new HttpError(safeStatus, err.message);
   }
 
-  const message = err instanceof Error ? err.message : String(err);
-  const status =
-    typeof err === 'object' && err !== null && 'status' in err && typeof err.status === 'number'
-      ? err.status
-      : undefined;
+  const { httpStatus, apiStatus, detailMessage } = extractGeminiErrorInfo(err);
+  const upperMsg = detailMessage.toUpperCase();
 
-  console.error('[FiltroCV API error]', { status, message: message.slice(0, 300) });
+  console.log(
+    `[FiltroCV API] handled upstream status=${httpStatus ?? 'unknown'} code=${apiStatus ?? 'unknown'}`
+  );
 
   if (
-    status === 403 ||
-    message.includes('PERMISSION_DENIED') ||
-    message.includes('API_KEY_INVALID')
+    httpStatus === 401 ||
+    httpStatus === 403 ||
+    apiStatus === 'PERMISSION_DENIED' ||
+    apiStatus === 'UNAUTHENTICATED' ||
+    upperMsg.includes('PERMISSION_DENIED') ||
+    upperMsg.includes('API_KEY_INVALID') ||
+    upperMsg.includes('API KEY')
   ) {
     return new HttpError(
       401,
@@ -223,16 +307,41 @@ function mapGeminiError(err: unknown): HttpError {
     );
   }
 
-  if (status === 429 || message.includes('RESOURCE_EXHAUSTED')) {
+  if (
+    httpStatus === 429 ||
+    apiStatus === 'RESOURCE_EXHAUSTED' ||
+    upperMsg.includes('RESOURCE_EXHAUSTED')
+  ) {
     return new HttpError(
       429,
-      'Temporary rate limit reached. Please wait a few seconds and try again.'
+      'Rate limit reached. Please wait a moment and try again, or select a billing-enabled API key in Settings > Secrets.'
+    );
+  }
+
+  if (httpStatus === 404 || apiStatus === 'NOT_FOUND') {
+    return new HttpError(
+      500,
+      'The configured AI model is currently unavailable. Please try again later.'
+    );
+  }
+
+  if (httpStatus === 400 || apiStatus === 'INVALID_ARGUMENT') {
+    return new HttpError(
+      400,
+      'The analysis request could not be processed. Please review your input and try again.'
+    );
+  }
+
+  if (httpStatus === 503 || apiStatus === 'UNAVAILABLE') {
+    return new HttpError(
+      500,
+      'The AI service is temporarily experiencing high demand. Please wait a few seconds and try again.'
     );
   }
 
   return new HttpError(
     500,
-    'Could not complete the analysis right now. Please try again.'
+    'Could not complete the analysis right now. Please try again in a few seconds.'
   );
 }
 
@@ -353,10 +462,7 @@ app.post('/api/extract-job-keywords', async (req, res) => {
       }
       const safeUrl = validatePublicHttpUrl(body.url);
 
-      const parsed = await withRetry(async () => {
-        const response = await ai.models.generateContent({
-          model: URL_CONTEXT_MODEL,
-          contents: `Analyze the job posting at this URL: ${safeUrl}
+      const urlPrompt = `Analyze the job posting at this URL: ${safeUrl}
 
 Extract the core details and the most important keywords an ATS filter and recruiter would look for in a resume for this role (technical skills, tools, frameworks, methodologies, certifications, languages, or specific domain competencies).
 
@@ -371,15 +477,32 @@ Rules:
   "company": "Company name or empty string",
   "summary": "1-sentence summary of the target profile in English",
   "keywords": ["Keyword 1", "Keyword 2"]
-}`,
-          config: {
-            tools: [{ urlContext: {} }],
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        });
+}`;
 
-        return parseJsonFromModelText<ExtractedJobResponse>(response.text);
-      });
+      const parsed = await withModelFallback(
+        async () => {
+          const response = await ai.models.generateContent({
+            model: URL_CONTEXT_MODEL,
+            contents: urlPrompt,
+            config: {
+              tools: [{ urlContext: {} }],
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          });
+          return parseJsonFromModelText<ExtractedJobResponse>(response.text);
+        },
+        async () => {
+          const response = await ai.models.generateContent({
+            model: FAST_TEXT_MODEL,
+            contents: urlPrompt,
+            config: {
+              tools: [{ urlContext: {} }],
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            },
+          });
+          return parseJsonFromModelText<ExtractedJobResponse>(response.text);
+        }
+      );
 
       const keywords = normalizeKeywordList(parsed.keywords);
 
@@ -412,10 +535,7 @@ Rules:
 
     const trimmedJobText = body.jobText.trim().slice(0, 25000);
 
-    const parsed = await withRetry(async () => {
-      const response = await ai.models.generateContent({
-        model: FAST_TEXT_MODEL,
-        contents: `Extract the role title, company (if mentioned), a brief summary in English, and the most important keywords from this job posting to match against a candidate's resume.
+    const jobTextPrompt = `Extract the role title, company (if mentioned), a brief summary in English, and the most important keywords from this job posting to match against a candidate's resume.
 
 Rules for keywords:
 - Return 8 to 15 concrete keywords (1 to 3 words each: tools, technologies, frameworks, methodologies, certifications, languages, or specific skills).
@@ -423,29 +543,49 @@ Rules for keywords:
 - Avoid generic filler like "proactive" or "team player" unless central to the role.
 
 JOB POSTING:
-${trimmedJobText}`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              jobTitle: { type: Type.STRING, description: 'Role title from the job posting.' },
-              company: { type: Type.STRING, description: 'Company name if mentioned, or empty string.' },
-              summary: { type: Type.STRING, description: '1-sentence summary in English of the ideal candidate.' },
-              keywords: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'List of 8 to 15 concrete keywords required by the job.',
-              },
-            },
-            required: ['jobTitle', 'company', 'summary', 'keywords'],
-          },
-        },
-      });
+${trimmedJobText}`;
 
-      return parseJsonFromModelText<ExtractedJobResponse>(response.text);
-    });
+    const jobTextResponseSchema = {
+      type: Type.OBJECT,
+      properties: {
+        jobTitle: { type: Type.STRING, description: 'Role title from the job posting.' },
+        company: { type: Type.STRING, description: 'Company name if mentioned, or empty string.' },
+        summary: { type: Type.STRING, description: '1-sentence summary in English of the ideal candidate.' },
+        keywords: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'List of 8 to 15 concrete keywords required by the job.',
+        },
+      },
+      required: ['jobTitle', 'company', 'summary', 'keywords'],
+    };
+
+    const parsed = await withModelFallback(
+      async () => {
+        const response = await ai.models.generateContent({
+          model: FAST_TEXT_MODEL,
+          contents: jobTextPrompt,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            responseMimeType: 'application/json',
+            responseSchema: jobTextResponseSchema,
+          },
+        });
+        return parseJsonFromModelText<ExtractedJobResponse>(response.text);
+      },
+      async () => {
+        const response = await ai.models.generateContent({
+          model: URL_CONTEXT_MODEL,
+          contents: jobTextPrompt,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: jobTextResponseSchema,
+          },
+        });
+        return parseJsonFromModelText<ExtractedJobResponse>(response.text);
+      }
+    );
 
     const keywords = normalizeKeywordList(parsed.keywords);
 
@@ -526,88 +666,103 @@ Output instructions in natural, crisp English:
   - "suggestedText": ready-to-copy resume wording tailored to this candidate's actual background (a bullet point, updated summary, or skills line — no markdown headings, ready to paste directly).
   - "keywordsCovered": array of exact strings copied ONLY from the Missing keywords list above that are explicitly included in "suggestedText" (use an empty array [] if the edit is purely structural/impact-focused without adding missing keywords).`;
 
-    const parsed = await withRetry(async () => {
-      const response = await ai.models.generateContent({
-        model: FAST_TEXT_MODEL,
-        contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          responseMimeType: 'application/json',
-          responseSchema: {
+    const analysisResponseSchema = {
+      type: Type.OBJECT,
+      properties: {
+        cvQuality: {
+          type: Type.STRING,
+          description: 'Must be exactly "bien", "regular", or "mal".',
+        },
+        cvQualityLabel: {
+          type: Type.STRING,
+          description: 'Short label summarizing overall resume quality in English.',
+        },
+        overallSummary: {
+          type: Type.STRING,
+          description: '2 to 3 sentence direct diagnosis in English.',
+        },
+        strengths: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: '2 to 3 concrete positive aspects in English.',
+        },
+        suggestions: {
+          type: Type.ARRAY,
+          items: {
             type: Type.OBJECT,
             properties: {
-              cvQuality: {
+              section: {
                 type: Type.STRING,
-                description: 'Must be exactly "bien", "regular", or "mal".',
+                description:
+                  'One of: "Professional Summary", "Work Experience", "Technical Skills", "Projects & Certifications", "Education & Contact".',
               },
-              cvQualityLabel: {
+              priority: {
                 type: Type.STRING,
-                description: 'Short label summarizing overall resume quality in English.',
+                description: 'Must be "alta" or "media".',
               },
-              overallSummary: {
+              category: {
                 type: Type.STRING,
-                description: '2 to 3 sentence direct diagnosis in English.',
+                description: 'Short category in English (e.g. Missing keywords, Impact, Writing, Structure).',
               },
-              strengths: {
+              title: {
+                type: Type.STRING,
+                description: 'Short actionable description of what to change.',
+              },
+              detail: {
+                type: Type.STRING,
+                description: 'Concrete explanation grounded in this resume.',
+              },
+              suggestedText: {
+                type: Type.STRING,
+                description: 'Copy-ready resume wording incorporating the suggested change.',
+              },
+              keywordsCovered: {
                 type: Type.ARRAY,
                 items: { type: Type.STRING },
-                description: '2 to 3 concrete positive aspects in English.',
-              },
-              suggestions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    section: {
-                      type: Type.STRING,
-                      description:
-                        'One of: "Professional Summary", "Work Experience", "Technical Skills", "Projects & Certifications", "Education & Contact".',
-                    },
-                    priority: {
-                      type: Type.STRING,
-                      description: 'Must be "alta" or "media".',
-                    },
-                    category: {
-                      type: Type.STRING,
-                      description: 'Short category in English (e.g. Missing keywords, Impact, Writing, Structure).',
-                    },
-                    title: {
-                      type: Type.STRING,
-                      description: 'Short actionable description of what to change.',
-                    },
-                    detail: {
-                      type: Type.STRING,
-                      description: 'Concrete explanation grounded in this resume.',
-                    },
-                    suggestedText: {
-                      type: Type.STRING,
-                      description: 'Copy-ready resume wording incorporating the suggested change.',
-                    },
-                    keywordsCovered: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                      description: 'Exact missing keywords from the input list covered by suggestedText.',
-                    },
-                  },
-                  required: [
-                    'section',
-                    'priority',
-                    'category',
-                    'title',
-                    'detail',
-                    'suggestedText',
-                    'keywordsCovered',
-                  ],
-                },
+                description: 'Exact missing keywords from the input list covered by suggestedText.',
               },
             },
-            required: ['cvQuality', 'cvQualityLabel', 'overallSummary', 'strengths', 'suggestions'],
+            required: [
+              'section',
+              'priority',
+              'category',
+              'title',
+              'detail',
+              'suggestedText',
+              'keywordsCovered',
+            ],
           },
         },
-      });
+      },
+      required: ['cvQuality', 'cvQualityLabel', 'overallSummary', 'strengths', 'suggestions'],
+    };
 
-      return parseJsonFromModelText<AnalyzedCvResponse>(response.text);
-    });
+    const parsed = await withModelFallback(
+      async () => {
+        const response = await ai.models.generateContent({
+          model: FAST_TEXT_MODEL,
+          contents: prompt,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            responseMimeType: 'application/json',
+            responseSchema: analysisResponseSchema,
+          },
+        });
+        return parseJsonFromModelText<AnalyzedCvResponse>(response.text);
+      },
+      async () => {
+        const response = await ai.models.generateContent({
+          model: URL_CONTEXT_MODEL,
+          contents: prompt,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: analysisResponseSchema,
+          },
+        });
+        return parseJsonFromModelText<AnalyzedCvResponse>(response.text);
+      }
+    );
 
     const validQuality =
       parsed.cvQuality === 'bien' || parsed.cvQuality === 'regular' || parsed.cvQuality === 'mal'
