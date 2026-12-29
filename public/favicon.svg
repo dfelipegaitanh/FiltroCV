@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="FiltroCV logo">
+  <rect width="64" height="64" rx="16" fill="#0f172a" />
+  <!-- Top and middle bars fused with vertical stem (white) -->
+  <path d="M17 19.25A4.25 4.25 0 0 1 21.25 15h23.5a4.25 4.25 0 0 1 0 8.5H26v4.75h10.25a4.25 4.25 0 0 1 0 8.5H21.25A4.25 4.25 0 0 1 17 32.5V19.25Z" fill="#ffffff" />
+  <!-- Bottom funnel output bar (royal blue accent) -->
+  <rect x="17" y="41.5" width="13.5" height="8.5" rx="4.25" fill="#2563eb" />
+</svg>

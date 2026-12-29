@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="FiltroCV — Resume Keyword Matcher &amp; AI CV Evaluator">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090e1a" />
+      <stop offset="55%" stop-color="#0f172a" />
+      <stop offset="100%" stop-color="#0c1a36" />
+    </linearGradient>
+    <radialGradient id="glowLeft" cx="22%" cy="28%" r="48%">
+      <stop offset="0%" stop-color="#2563eb" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#2563eb" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glowRight" cx="84%" cy="76%" r="46%">
+      <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#3b82f6" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="accentLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2563eb" stop-opacity="0" />
+      <stop offset="50%" stop-color="#3b82f6" stop-opacity="0.8" />
+      <stop offset="100%" stop-color="#2563eb" stop-opacity="0" />
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#94a3b8" stroke-opacity="0.06" stroke-width="1" />
+    </pattern>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1280" height="640" fill="url(#bgGrad)" />
+  <rect width="1280" height="640" fill="url(#grid)" />
+  <rect width="1280" height="640" fill="url(#glowLeft)" />
+  <rect width="1280" height="640" fill="url(#glowRight)" />
+
+  <!-- Subtle outer frame -->
+  <rect x="36" y="36" width="1208" height="568" rx="28" fill="none" stroke="#334155" stroke-opacity="0.65" stroke-width="1.5" />
+
+  <!-- Top badge -->
+  <g transform="translate(640, 128)">
+    <rect x="-196" y="-18" width="392" height="36" rx="18" fill="#2563eb" fill-opacity="0.14" stroke="#3b82f6" stroke-opacity="0.42" stroke-width="1" />
+    <circle cx="-168" cy="0" r="4" fill="#60a5fa" />
+    <text x="10" y="5" text-anchor="middle" fill="#93c5fd" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" letter-spacing="0.7">ATS MATCHING · AI CV OPTIMIZATION</text>
+  </g>
+
+  <!-- FiltroCV Vector Logo + Wordmark -->
+  <g transform="translate(412, 218)">
+    <g transform="scale(1.8125)">
+      <rect width="64" height="64" rx="16" fill="#0f172a" stroke="#3b82f6" stroke-opacity="0.5" stroke-width="1.15" />
+      <path d="M17 19.25A4.25 4.25 0 0 1 21.25 15h23.5a4.25 4.25 0 0 1 0 8.5H26v4.75h10.25a4.25 4.25 0 0 1 0 8.5H21.25A4.25 4.25 0 0 1 17 32.5V19.25Z" fill="#ffffff" />
+      <rect x="17" y="41.5" width="13.5" height="8.5" rx="4.25" fill="#2563eb" />
+    </g>
+    <text x="148" y="84" fill="#f8fafc" font-family="'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="80" font-weight="700" letter-spacing="-2">FiltroCV</text>
+  </g>
+
+  <!-- Tagline -->
+  <text x="640" y="392" text-anchor="middle" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="25" font-weight="400" letter-spacing="-0.2">
+    Resume keyword matcher, deep AI diagnosis &amp; improved CV generator
+  </text>
+
+  <!-- Divider -->
+  <rect x="340" y="438" width="600" height="1.5" fill="url(#accentLine)" />
+
+  <!-- Stack pills -->
+  <g transform="translate(640, 496)" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15" font-weight="600" text-anchor="middle">
+    <g transform="translate(-396, 0)">
+      <rect x="-62" y="-20" width="124" height="40" rx="10" fill="#1e293b" fill-opacity="0.9" stroke="#334155" stroke-width="1" />
+      <text x="0" y="5" fill="#e2e8f0">React 19</text>
+    </g>
+    <g transform="translate(-252, 0)">
+      <rect x="-66" y="-20" width="132" height="40" rx="10" fill="#1e293b" fill-opacity="0.9" stroke="#334155" stroke-width="1" />
+      <text x="0" y="5" fill="#e2e8f0">TypeScript</text>
+    </g>
+    <g transform="translate(-112, 0)">
+      <rect x="-56" y="-20" width="112" height="40" rx="10" fill="#1e293b" fill-opacity="0.9" stroke="#334155" stroke-width="1" />
+      <text x="0" y="5" fill="#e2e8f0">Vite 8</text>
+    </g>
+    <g transform="translate(26, 0)">
+      <rect x="-68" y="-20" width="136" height="40" rx="10" fill="#1e293b" fill-opacity="0.9" stroke="#334155" stroke-width="1" />
+      <text x="0" y="5" fill="#e2e8f0">Tailwind v4</text>
+    </g>
+    <g transform="translate(174, 0)">
+      <rect x="-62" y="-20" width="124" height="40" rx="10" fill="#1e293b" fill-opacity="0.9" stroke="#334155" stroke-width="1" />
+      <text x="0" y="5" fill="#e2e8f0">Express 4</text>
+    </g>
+    <g transform="translate(342, 0)">
+      <rect x="-86" y="-20" width="172" height="40" rx="10" fill="#2563eb" fill-opacity="0.18" stroke="#3b82f6" stroke-opacity="0.55" stroke-width="1" />
+      <text x="0" y="5" fill="#93c5fd">Google Gemini</text>
+    </g>
+  </g>
+
+  <!-- Subtle footer -->
+  <text x="640" y="572" text-anchor="middle" fill="#64748b" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="500">
+    PDF · DOCX · TXT parsing · URL Context · Section-by-section feedback
+  </text>
+</svg>

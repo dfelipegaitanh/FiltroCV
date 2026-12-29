@@ -1,83 +1,79 @@
-# FiltroCV
+# FiltroCV — Resume Keyword Matcher & AI CV Evaluator
 
-A resume evaluator that compares your CV (PDF, Word, or plain text) against target job requirements to calculate an ATS keyword match score, surface missing keywords, and generate actionable section-by-section improvement suggestions using Google Gemini.
+![FiltroCV — Resume Keyword Matcher & AI CV Evaluator](docs/assets/filtrocv-banner.svg)
 
-## What It Does
+A full-stack resume evaluation and optimization tool built with **React 19**, **TypeScript**, **Vite 8**, **Tailwind CSS v4**, **Express 4**, and **Google Gemini** (`@google/genai`). Compare any resume (PDF, DOCX, TXT, or pasted text) against target job requirements to compute an ATS keyword match score, surface missing keywords, get section-by-section AI feedback, and generate an improved version of your CV.
 
-1. **Client-Side Resume Parsing (`src/lib/documentParser.ts`)**
-   - Supports `.pdf` (via `pdfjs-dist`), `.docx` (via `mammoth`), `.txt` / `.md` files, or text pasted directly in the browser.
-   - Includes a built-in sample resume and keyword set (*Try sample*) so you can test the workflow right away.
-   - *Note:* Legacy `.doc` files and scanned image-only PDFs without selectable text are not supported.
+## Core Modules
 
-2. **Job Requirements & Keyword Extraction (`src/components/KeywordInput.tsx`, `POST /api/extract-job-keywords`)**
-   - **Manual:** Enter keywords separated by commas, semicolons, or newlines, or pick from built-in presets (*Web Development*, *Data & BI*, *Digital Marketing*).
-   - **Job Text:** Paste a job description (minimum 20 characters) and Gemini extracts the role title, company, summary, and 8–15 concrete technical keywords.
-   - **Job URL:** Provide a public `http://` or `https://` job posting URL to analyze it with Gemini URL Context (with SSRF protection blocking private or local hosts).
+- **Client-Side Resume Parsing (`src/components/ResumeUpload.tsx`, `src/lib/documentParser.ts`)**: Extracts text directly in the browser from `.pdf` (`pdfjs-dist`), `.docx` (`mammoth`), `.txt` / `.md`, or pasted text. Includes a built-in *Try sample* resume and keyword set for instant testing. Legacy `.doc` files and scanned image-only PDFs without selectable text are not supported.
+- **Job Requirements & Keyword Extraction (`src/components/KeywordInput.tsx`, `src/lib/htmlJobParser.ts`)**: Three flexible input modes persisted locally across reloads (`localStorage`):
+  - **Manual:** Enter comma-, semicolon-, or newline-separated keywords or pick built-in presets (*Web Development*, *Data & BI*, *Digital Marketing*).
+  - **Job Text / HTML:** Paste a job description (plain text or raw HTML markup) and let Gemini extract the role title, company, summary, and 8–15 concrete technical keywords.
+  - **Job URL:** Provide a public `http://` or `https://` job posting URL analyzed via Gemini URL Context with SSRF protection blocking private or local hosts.
+- **Match Scoring & Highlighting (`src/lib/keywordMatcher.ts`)**: Normalizes case and diacritics, computes the match percentage against a configurable threshold (`60%`–`90%`), assigns a verdict (*Good fit*, *Partial fit*, *Not a match yet*), displays context snippets, and highlights matched keywords directly inside the extracted resume text.
+- **Structural Checks & Deep AI Diagnosis (`src/components/EvaluationReport.tsx`, `src/lib/resumeAdvisor.ts`)**: Runs instant local checks (*Structure*, *Impact & metrics*, *Writing*, *Length & contact*) alongside a deep Gemini diagnosis organized by resume section (*Professional Summary*, *Work Experience*, *Technical Skills*, *Projects & Certifications*, *Education & Contact*) with copy-ready suggested wording.
+- **Improved CV Generator (`POST /api/generate-improved-cv`)**: Generates a tailored, ATS-aligned rewrite of the resume incorporating missing keywords and structural fixes directly from the evaluation report.
 
-3. **Match Scoring & AI Diagnosis (`src/lib/keywordMatcher.ts`, `src/lib/resumeAdvisor.ts`, `POST /api/analyze-cv`)**
-   - Normalizes case and diacritics, computes the match percentage against a configurable threshold (`60%` to `90%`), and assigns a verdict (*Good fit*, *Partial fit*, *Not a match yet*).
-   - Displays context snippets and highlights matched keywords directly inside the extracted resume text.
-   - Runs local structural checks (*Structure*, *Impact & metrics*, *Writing*, *Length & contact*) and generates a deep Gemini diagnosis organized by resume section (*Professional Summary*, *Work Experience*, *Technical Skills*, *Projects & Certifications*, *Education & Contact*) with copy-ready suggested wording.
+## API Endpoints
 
-## Tech Stack
+- `POST /api/extract-job-keywords` — Extracts role metadata (`title`, `company`, `summary`) and 8–15 target technical keywords from pasted job text/HTML or a public job URL (Gemini URL Context with SSRF host validation).
+- `POST /api/analyze-cv` — Runs a deep section-by-section Gemini evaluation comparing the resume against the target role and keywords, returning prioritized improvements and copy-ready suggested rewrites.
+- `POST /api/generate-improved-cv` — Generates a full improved CV tailored to the target job description and missing keywords.
+- `ALL /api/*` — Explicit `404` JSON fallback preventing unknown API paths from falling through to the SPA HTML route.
 
-- **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide Icons, `pdfjs-dist`, `mammoth`
-- **Backend:** Express 4, `@google/genai`, `dotenv`, `tsx`
+## How It Works
 
-## Prerequisites
+```mermaid
+flowchart LR
+    CV["Resume Input<br/>(PDF · DOCX · TXT · Paste)"] --> P["Client Parser<br/>(pdfjs-dist · mammoth)"]
+    JOB["Job Source<br/>(Manual · Text/HTML · URL)"] --> E["Keyword Extractor<br/>(POST /api/extract-job-keywords)"]
+    P --> M["ATS Keyword Matcher<br/>(60%–90% Threshold)"]
+    E --> M
+    M --> R["Evaluation Report<br/>(Local Checks + Highlights)"]
+    M --> D["Deep AI Diagnosis<br/>(POST /api/analyze-cv)"]
+    D --> G["Improved CV<br/>(POST /api/generate-improved-cv)"]
+```
+
+## Quick Start
+
+### Prerequisites
 
 - **Node.js** (v20+ recommended) and **npm** (or **Bun**, since `bun.lock` is included)
-- A **Google Gemini API Key** (required for job extraction from text/URL and AI-powered resume analysis)
+- A **Google Gemini API Key** (required for job extraction from text/URL, deep AI diagnosis, and improved CV generation)
 
-## Installation & Local Setup
+### Installation
 
-1. **Clone the repository**
+```bash
+git clone https://github.com/dfelipegaitanh/FiltroCV.git
+cd FiltroCV
+npm install
+cp .env.example .env
+```
 
-   ```bash
-   git clone https://github.com/dfelipegaitanh/FiltroCV.git
-   cd FiltroCV
-   ```
+Set your API key inside `.env`:
 
-2. **Install dependencies**
+```env
+GEMINI_API_KEY="your_gemini_api_key"
+# Optional: server port (defaults to 3000)
+# PORT=3000
+```
 
-   ```bash
-   npm install
-   ```
-   *(Or with Bun: `bun install`)*
+Run the development server (Express + Vite middleware on `http://localhost:3000`):
 
-3. **Configure environment variables**
+```bash
+npm run dev
+```
 
-   Create a `.env` file from `.env.example`:
+### Useful Scripts
 
-   ```bash
-   cp .env.example .env
-   ```
-
-   Edit `.env` and set your Gemini API key:
-
-   ```env
-   GEMINI_API_KEY="your_gemini_api_key"
-   # Optional: server port (defaults to 3000)
-   # PORT=3000
-   ```
-
-4. **Run in development mode**
-
-   ```bash
-   npm run dev
-   ```
-
-   This starts the Express server on `http://localhost:3000` with Vite running in middleware mode for the frontend.
-
-## Available Scripts
-
-| Script | Command | Description |
-| --- | --- | --- |
-| `npm run dev` | `tsx server.ts` | Starts the development server (Express + Vite) on port `3000` (or `PORT`). |
-| `npm run build` | `vite build` | Builds the production frontend bundle into `dist/`. |
-| `npm run preview` | `vite preview` | Previews the Vite production build. |
-| `npm run lint` | `tsc --noEmit` | Runs TypeScript type-checking without emitting files. |
-| `npm run clean` | `rm -rf dist server.js` | Removes generated build artifacts. |
+```bash
+npm run dev       # Start Express + Vite dev server on http://localhost:3000
+npm run build     # Build production frontend bundle into dist/
+npm run preview   # Preview the Vite production build
+npm run lint      # Run TypeScript type-checking (tsc --noEmit)
+npm run clean     # Remove dist/ and server.js build artifacts
+```
 
 To serve the production build after running `npm run build`:
 
@@ -88,19 +84,24 @@ NODE_ENV=production npx tsx server.ts
 ## Project Structure
 
 ```text
-├── server.ts                  # Express server + /api/extract-job-keywords and /api/analyze-cv endpoints
-├── index.html                 # HTML entry point
-├── .env.example               # Environment variables template
-├── package.json               # Dependencies and scripts
+├── docs/assets/
+│   └── filtrocv-banner.svg     # Vector README hero banner
+├── public/
+│   └── favicon.svg             # Vector monogram app icon & favicon
+├── server.ts                   # Express server + Gemini API endpoints
+├── index.html                  # HTML entry point & favicon link
+├── vite.config.ts              # Vite 8 + Tailwind v4 configuration
 └── src/
-    ├── App.tsx                # Main application flow (upload, requirements, evaluation report)
+    ├── App.tsx                 # Main flow (upload, requirements, evaluation report, drafts)
+    ├── index.css               # Tailwind v4 theme & typography tokens
     ├── components/
-    │   ├── ResumeUpload.tsx   # File upload (PDF/DOCX/TXT) or pasted resume text
-    │   ├── KeywordInput.tsx   # Manual keywords, job description text, or job URL
-    │   └── EvaluationReport.tsx # Score summary, keyword matches, and section-by-section suggestions
+    │   ├── ResumeUpload.tsx    # PDF/DOCX/TXT upload or pasted text input
+    │   ├── KeywordInput.tsx    # Manual keywords, job description/HTML, or job URL
+    │   └── EvaluationReport.tsx# Score summary, keyword highlights, AI diagnosis & CV rewrite
     └── lib/
-        ├── documentParser.ts  # Browser-side text extraction (pdfjs-dist, mammoth)
-        ├── keywordMatcher.ts  # Keyword matching and text highlighting engine
-        ├── resumeAdvisor.ts   # Local structural checks and fallback suggestions
-        └── apiClient.ts       # HTTP client for the Express backend
+        ├── documentParser.ts   # Browser-side text extraction (pdfjs-dist, mammoth)
+        ├── htmlJobParser.ts    # Client-side HTML job offer detection & cleanup
+        ├── keywordMatcher.ts   # Keyword normalization, matching & highlight engine
+        ├── resumeAdvisor.ts    # Local structural checks & fallback suggestions
+        └── apiClient.ts        # Typed HTTP client for the Express backend
 ```
